@@ -56,12 +56,21 @@
     <div class="warnings" id="warnings" role="status"></div>
 
     <section class="overview" aria-label="Overview">
-      <div class="stat"><div class="stat-label">Mode</div><div class="stat-value" id="ovMode">–</div></div>
-      <div class="stat"><div class="stat-label">Preset</div><div class="stat-value" id="ovPreset">–</div></div>
-      <div class="stat"><div class="stat-label">Apps upmixing</div><div class="stat-value num" id="ovApps">0</div></div>
-      <div class="stat"><div class="stat-label">Output peak</div><div class="stat-value num"><span id="ovPeak">–</span><span class="unit">dBFS</span></div></div>
-      <div class="stat"><div class="stat-label">Rear delay (Fill)</div><div class="stat-value num"><span id="ovLat">–</span><span class="unit">ms</span></div></div>
-      <div class="stat"><div class="stat-label">DSP load</div><div class="stat-value num"><span id="ovCpu">–</span><span class="unit">%</span></div></div>
+      <div class="stat"><div class="stat-label">Now playing</div><div class="stat-value" id="ovNow">–</div><div class="stat-sub" id="ovNowSub"></div></div>
+      <div class="stat"><label class="stat-label" for="ovPresetSel">Preset</label><select class="stat-select" id="ovPresetSel"></select><div class="stat-sub" id="ovPresetSub"></div></div>
+      <div class="stat">
+        <div class="stat-label"><label for="vol">Volume</label></div>
+        <div class="vol-row">
+          <button class="icon-btn" id="muteBtn" aria-pressed="false" aria-label="Mute" title="Mute">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 9.5v5h3.5L12 18.5v-13L7.5 9.5z"/><path class="waves" d="M15 9.2a4 4 0 010 5.6M17.6 6.8a7.4 7.4 0 010 10.4"/><path class="cross" d="M15.5 9.5l5 5M20.5 9.5l-5 5"/></svg>
+          </button>
+          <input type="range" id="vol" min="0" max="100" step="1" value="0">
+          <span class="slider-val" id="volVal">–</span>
+        </div>
+        <div class="stat-sub" id="volSub"></div>
+      </div>
+      <div class="stat"><div class="stat-label">Output peak</div><div class="stat-value num"><span id="ovPeak">–</span><span class="unit">dBFS</span></div><div class="stat-sub" id="ovPeakSub"></div></div>
+      <div class="stat"><div class="stat-label" id="ovLatLabel">Added delay</div><div class="stat-value num"><span id="ovLat">–</span><span class="unit">ms</span></div><div class="stat-sub" id="ovLatSub"></div></div>
     </section>
 
     <!-- LIVE -->
@@ -70,7 +79,7 @@
         <section class="card room-card">
           <div class="card-head">
             <h2>Your speakers</h2>
-            <span class="hint">Click a speaker for a 2-second test sound · arrange them on the Room page</span>
+            <div class="head-actions"><span class="hint">Click a speaker to test it</span><button class="btn" id="testAll">Test all speakers</button></div>
           </div>
           <svg id="room" viewBox="0 0 420 340" role="img" aria-label="Speaker layout with live levels"></svg>
           <div class="legend">
@@ -80,7 +89,7 @@
         </section>
 
         <section class="card meters-card">
-          <div class="card-head"><h2>Channel levels</h2><span class="hint">RMS · peak hold</span></div>
+          <div class="card-head"><h2>Channel levels</h2><span class="hint">dB · line = recent peak · white bar = added by the app</span></div>
           <div class="meters" id="meters"></div>
         </section>
 
@@ -93,7 +102,7 @@
         </section>
 
         <section class="card history-card">
-          <div class="card-head"><h2>Level history</h2><span class="hint">last 30 seconds</span></div>
+          <div class="card-head"><h2>Level history</h2><div class="legend"><span><i class="sw front"></i>Front</span><span><i class="sw center"></i>Centre</span><span><i class="sw lfe"></i>Subwoofer</span><span><i class="sw rear"></i>Rear</span></div></div>
           <canvas id="history" height="150"></canvas>
         </section>
       </div>
@@ -114,10 +123,11 @@
             <button class="btn" id="resetPreset">Reset to preset</button>
           </div>
         </div>
+        <div class="notice" id="routeNote" hidden><span>What is playing now uses Fill mode, so the dimmed settings below have no effect.</span><button class="btn" id="toFull">Set up Full mode</button></div>
         <div class="presets" id="presets" role="radiogroup" aria-label="Presets"></div>
       </section>
       <div class="param-grid" id="paramGroups"></div>
-      <p class="footnote">Fill mode: the app keeps playing its own front left/right and BetterAudioForWindows adds ambience to the rears and deep bass to the subwoofer. Settings marked "Full mode" (front, centre, dialogue, wrap-around, surround delay, small front speakers, subwoofer time alignment) do nothing in Fill mode. For the most natural bass, use Full mode with Small front speakers: the bass then moves to the subwoofer through one in-phase crossover and arrives in step with the other speakers. Full mode: the app is routed to a silent output and BetterAudioForWindows plays all six channels. See the Apps page.</p>
+      <p class="footnote">Double-click a slider to return it to the preset. Dimmed settings need Full mode, where the app plays all six speakers itself: see the Apps page.</p>
     </div>
 
     <!-- ROOM -->
@@ -170,6 +180,7 @@
           </div>
           <div id="appRows"></div>
           <div class="empty" id="appEmpty">No app has played sound on your speakers yet. Start a video and it appears here.</div>
+          <div class="empty" id="appNoMatch" hidden>No app matches this filter.</div>
         </div>
       </section>
 
@@ -178,13 +189,15 @@
           <div class="card-head"><h2>Fill mode <span class="badge subtle">default</span></h2></div>
           <p class="body">Nothing to set up. The app plays its own front left/right as usual; BetterAudioForWindows adds room ambience to the rear speakers and deep bass to the subwoofer. Those arrive about 50–70 ms after the fronts (live figure in the overview), which is fine for ambience but would make a voice echo, so in Fill mode voices stay in the fronts and the centre speaker is not used. For voices in the centre speaker, use Full mode.</p>
         </section>
-        <section class="card">
+        <section class="card" id="fullCard">
           <div class="card-head"><h2>Full mode <span class="badge subtle">best quality</span></h2></div>
           <ol class="body steps">
             <li>Open the Windows volume mixer.</li>
             <li>Set the app's output to <b id="sinkName">Steam Streaming Speakers</b> (a silent output).</li>
             <li>BetterAudioForWindows now plays all six channels itself, perfectly in step, with full centre extraction.</li>
           </ol>
+          <p class="body okline" id="fullNow" hidden></p>
+          <p class="body">Volume: when the silent output is your Windows default, the volume keys and the slider above control Full mode sound. Otherwise use the volume of your 5.1 speakers.</p>
           <p class="body caution">While BetterAudioForWindows is closed, an app routed this way is silent. Set it back to Default to undo.</p>
           <button class="btn" id="openMixer">Open volume mixer</button>
         </section>
@@ -206,7 +219,9 @@
             <div><div class="t-label">Start with Windows</div><div class="t-help">Runs quietly in the notification area.</div></div>
             <button class="toggle" id="autostart" role="switch" aria-checked="false" aria-label="Start with Windows"><span></span></button>
           </div>
-          <div class="kv"><span>Hotkey</span><span><kbd>Ctrl</kbd> <kbd>Alt</kbd> <kbd>U</kbd> turns upmix on/off <span id="hotkeyState" class="t-help"></span></span></div>
+          <div class="kv"><span>Upmix on/off, in any app</span><span><kbd>Ctrl</kbd> <kbd>Alt</kbd> <kbd>U</kbd> <span id="hotkeyState" class="t-help"></span></span></div>
+          <div class="kv"><span>Switch page</span><span><kbd>Ctrl</kbd> <kbd>1</kbd> to <kbd>5</kbd></span></div>
+          <div class="kv"><span>Find an app</span><span><kbd>Ctrl</kbd> <kbd>F</kbd></span></div>
           <div class="kv"><span>Version</span><span id="version" class="num">–</span></div>
         </section>
       </div>
@@ -219,13 +234,14 @@
           <div class="kv"><span>Rear delay, Fill mode</span><span class="num" id="enLatFill">–</span></div>
           <div class="kv"><span>Picture-to-sound delay, Full mode</span><span class="num" id="enLatFull">–</span></div>
           <div class="kv"><span>Underruns / resyncs</span><span class="num" id="enX">–</span></div>
+          <div class="kv"><span>Processing load</span><span class="num" id="enCpu">–</span></div>
           <div class="kv"><span>Limiter</span><span class="num" id="enLim">–</span></div>
         </section>
         <section class="card">
           <div class="card-head"><h2>Safety</h2></div>
           <ul class="body checks">
             <li>No drivers, services or audio effects are installed. Your Realtek and Windows drivers are untouched.</li>
-            <li>Speaker setup, sample rate, default device and enhancements are never changed.</li>
+            <li>Speaker setup, sample rate, default device and enhancements are never changed. The Windows volume moves only when you move it here.</li>
             <li>Apps are only listened to (Windows' per-app capture) and the extra channels play as one normal stream, like any media player.</li>
             <li>Quit BetterAudioForWindows and everything is exactly as before.</li>
           </ul>

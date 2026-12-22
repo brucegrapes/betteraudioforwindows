@@ -10,8 +10,8 @@ const CH = [
 const MODES = ['Off', 'Auto', 'Always'];
 const GROUPS = [
   { id: 'centre', title: 'Centre & dialogue', params: ['center', 'focus', 'dialog'] },
-  { id: 'surround', title: 'Surround', params: ['surround', 'sdelay', 'shicut', 'matrix', 'wrap', 'space'] },
-  { id: 'bass', title: 'Subwoofer & bass', params: ['redirect', 'lfe', 'xover', 'sublow', 'subalign', 'subpol', 'bass', 'bassf', 'punch'] },
+  { id: 'surround', title: 'Surround', params: ['surround', 'space', 'wrap', 'sdelay', 'shicut', 'matrix'], more: 3 },
+  { id: 'bass', title: 'Subwoofer & bass', params: ['redirect', 'lfe', 'xover', 'bass', 'punch', 'bassf', 'sublow', 'subalign', 'subpol'], more: 5 },
   { id: 'output', title: 'Output', params: ['master', 'front', 'night'] },
 ];
 const FULL_ONLY = new Set(['front', 'center', 'focus', 'dialog', 'wrap', 'sdelay', 'redirect', 'subalign']);
@@ -81,7 +81,7 @@ const chColor = i => catColors()[CH[i].grp];
 const PAGES = ['live', 'sound', 'room', 'apps', 'setup'];
 let page = 'live';
 function setPage(p) {
-  page = p;
+  page = p; try { localStorage.setItem('page', p); } catch { /* private window */ }
   $$('.rail-btn').forEach(b => b.setAttribute('aria-selected', b.dataset.page === p ? 'true' : 'false'));
   $$('.page').forEach(pg => pg.classList.toggle('active', pg.id === 'page-' + p));
   $('.main').scrollTop = 0;
@@ -154,6 +154,19 @@ function buildRoom() {
   });
   layoutLive(DEFAULT_ROOM);
 }
+// Each speaker in turn, clockwise from front left, to check the wiring
+let testRun = 0;
+$('#testAll').addEventListener('click', async e => {
+  const b = e.currentTarget;
+  if (testRun) { testRun = 0; b.textContent = 'Test all speakers'; return; }
+  const run = testRun = Date.now(); b.textContent = 'Stop after this one';
+  for (const i of [0, 2, 1, 5, 4, 3]) {
+    speakerTest(i, room.g[i]);
+    await new Promise(r => setTimeout(r, 2300));
+    if (testRun !== run) return;
+  }
+  testRun = 0; b.textContent = 'Test all speakers';
+});
 function speakerTest(i, g) {
   api('test', { ch: i });
   if (g) { g.classList.add('testing'); setTimeout(() => g.classList.remove('testing'), 2000); }
@@ -548,7 +561,9 @@ function buildParams() {
   const byId = {}; meta.params.forEach((p, i) => { byId[p.id] = { ...p, index: i }; });
   GROUPS.forEach(g => {
     const card = el('section', 'card'); const head = el('div', 'card-head'); head.appendChild(el('h2', null, g.title)); card.appendChild(head);
-    g.params.forEach(id => {
+    let into = card;
+    g.params.forEach((id, n) => {
+      if (n === g.more) { into = el('details', 'more'); into.appendChild(el('summary', null, 'More settings')); card.appendChild(into); }
       const p = byId[id]; if (!p) return;
       const row = el('div', 'param'); const top = el('div', 'param-top');
       const lab = el('label', 'param-label', p.label); lab.htmlFor = 'p_' + id;
@@ -573,12 +588,20 @@ function buildParams() {
         row.appendChild(input);
       }
       row.appendChild(el('div', 'param-help', p.help + (FULL_ONLY.has(id) && !p.help.includes('Full mode') ? ' (Full mode)' : '')));
-      card.appendChild(row);
+      into.appendChild(row);
       paramEls[id] = { p, input, val, row };
     });
     box.appendChild(card);
   });
 }
+// Full-mode-only settings are dimmed while everything that plays uses Fill mode (still adjustable)
+function renderRoute() {
+  const on = state.apps.filter(a => a.upmixing), fillOnly = on.length > 0 && !on.some(a => a.route === 'full');
+  $('#routeNote').hidden = !fillOnly;
+  FULL_ONLY.forEach(id => { if (paramEls[id]) paramEls[id].row.classList.toggle('na', fillOnly); });
+}
+$('#toFull').addEventListener('click', () => { setPage('apps'); $('#fullCard').scrollIntoView({ block: 'center' }); });
+
 function setFill(input, p) { input.style.setProperty('--fill', `${((+input.value - p.min) / (p.max - p.min)) * 100}%`); }
 
 // ---------------------------------------------------------------------------------------------
@@ -635,6 +658,7 @@ function renderApps() {
   const q = $('#appSearch').value.trim().toLowerCase();
   const list = state.apps.filter(a => !q || a.name.toLowerCase().includes(q) || a.key.includes(q));
   $('#appEmpty').hidden = state.apps.length > 0;
+  $('#appNoMatch').hidden = !state.apps.length || list.length > 0;
   const keep = new Set(list.map(a => a.key));
   if (hoverHold) {
     list.forEach(a => { let r = rowEls.get(a.key); if (!r) { r = makeRow(a); rowEls.set(a.key, r); rowsBox.appendChild(r); } fillRow(r, a); });
@@ -652,18 +676,19 @@ function renderState() {
   $$('#modeSeg button').forEach(b => b.setAttribute('aria-checked', String(+b.dataset.mode === state.mode)));
   buildPresets();
   const pr = currentPreset();
-  $('#ovMode').textContent = MODES[state.mode];
-  $('#ovPreset').textContent = (pr ? pr.name : 'Custom') + (state.edited ? '*' : '');
-  $('#ovApps').textContent = state.apps.filter(a => a.upmixing).length;
-  $('#ovCpu').textContent = state.engine.render ? state.engine.cpu.toFixed(1) : '0';
-  $('#ovLat').textContent = state.engine.render && state.engine.latFill > 0 ? Math.round(state.engine.latFill) : '–';
+  renderOverview(pr);
   const t = state.target;
-  $('#deviceLine').textContent = t ? `${t.name} · ${t.ch} channels · ${(t.rate / 1000).toFixed(t.rate % 1000 ? 1 : 0)} kHz${state.sink ? ` · Full-mode output: ${state.sink.name}` : ''}` : 'No 5.1 output found';
-  const w = $('#warnings'); w.textContent = '';
-  state.warnings.forEach(x => w.appendChild(el('div', 'warn', x)));
+  $('#deviceLine').textContent = t ? `${t.name} · ${t.ch} channels · ${(t.rate / 1000).toFixed(t.rate % 1000 ? 1 : 0)} kHz${state.sink ? ` · silent output for Full mode: ${state.sink.name}` : ''}` : 'No 5.1 output found';
+  const w = $('#warnings'), wsig = JSON.stringify(state.warnings);
+  if (w.dataset.sig !== wsig) { w.dataset.sig = wsig; w.textContent = '';
+  state.warnings.forEach(x => {
+    const d = el('div', 'warn'); d.appendChild(el('span', null, x));
+    const fix = el('button', 'btn', 'Windows sound settings'); fix.addEventListener('click', () => api('soundSettings'));
+    d.appendChild(fix); w.appendChild(d);
+  }); }
 
   $$('#presets .preset').forEach(b => b.setAttribute('aria-checked', String(b.dataset.id === state.preset)));
-  $('#editedBadge').hidden = !state.edited;
+  $('#editedBadge').hidden = !state.edited; $('#resetPreset').disabled = !state.edited;
   const own = !!pr && !pr.basis;
   $('#deletePreset').hidden = !own;
   $('#presetName').placeholder = own ? `Update "${pr.name}"` : 'Name your own preset';
@@ -674,6 +699,7 @@ function renderState() {
     else if (dragging !== p.id && document.activeElement !== pe.input) { pe.input.value = v; pe.val.textContent = fmtParam(p, v); setFill(pe.input, p); }
     else if (dragging !== p.id) { pe.val.textContent = fmtParam(p, +pe.input.value); }
   });
+  renderRoute();
   renderApps();
   renderRoom(false);
   // setup
@@ -697,8 +723,46 @@ function renderState() {
   $('#enMonitor').textContent = e.monitor ? 'Running' : 'Stopped';
   $('#enLatFill').textContent = e.render && e.latFill ? `${Math.round(e.latFill)} ms` : '–';
   $('#enLatFull').textContent = e.render && e.latFull ? `${Math.round(e.latFull)} ms` : '–';
+  $('#enCpu').textContent = e.render ? `${e.cpu.toFixed(1)} %` : '–';
+  const inFull = state.apps.filter(a => a.active && a.route === 'full').map(a => a.name);
+  $('#fullNow').hidden = !inFull.length;
+  $('#fullNow').textContent = inFull.length ? `Set up: ${inFull.join(', ')} ${inFull.length > 1 ? 'play' : 'plays'} in Full mode now.` : '';
   $('#enX').textContent = `${e.xruns} / ${e.drops}`;
 }
+function renderOverview(pr) {
+  const e = state.engine, playing = state.apps.filter(a => a.active), up = playing.filter(a => a.upmixing), full = up.some(a => a.route === 'full');
+  const show = up.length ? up : playing;
+  $('#ovNow').textContent = show.length ? show[0].name + (show.length > 1 ? ` +${show.length - 1}` : '') : 'Nothing';
+  $('#ovNow').title = show.map(a => a.name).join(', ');
+  $('#ovNowSub').textContent = up.length ? (full ? 'Full mode: all six speakers' : 'Fill mode: rears and subwoofer added')
+    : state.mode === 0 ? 'Upmix is off' : playing.length ? show[0].status : 'Play something to hear it in 5.1';
+  const sel = $('#ovPresetSel'), list = allPresets(), sig = JSON.stringify(list.map(p => [p.id, p.name]));
+  if (sel.dataset.sig !== sig) { sel.dataset.sig = sig; sel.textContent = ''; list.forEach(p => { const o = el('option', null, p.name); o.value = p.id; sel.appendChild(o); }); }
+  if (document.activeElement !== sel || sel.dataset.sent === '1') { sel.value = state.preset; sel.dataset.sent = ''; }
+  $('#ovPresetSub').textContent = state.edited ? 'Edited, not saved' : pr && pr.basis ? 'Built-in' : 'Your own preset';
+  $('#ovLat').textContent = up.length ? Math.round(full ? e.latFull : e.latFill) || '–' : '–';
+  $('#ovLatLabel').textContent = up.length && !full ? 'Rear delay' : 'Sound delay';
+  $('#ovLatSub').textContent = !up.length ? '' : full ? 'All speakers in step' : 'Behind the fronts';
+  // volume: whatever the Windows volume keys control, if we can hear it
+  const has = e.vol >= 0, vol = $('#vol'), pct = Math.round(e.vol * 100);
+  vol.disabled = !has; $('#muteBtn').disabled = !has;
+  if (has && !volHeld && performance.now() - volSent > 500) { vol.value = pct; showVol(); }
+  if (!has) $('#volVal').textContent = '–';
+  $('#muteBtn').setAttribute('aria-pressed', String(!!e.mute));
+  $('#muteBtn').title = e.mute ? 'Unmute' : 'Mute';
+  $('#volSub').textContent = !has ? '' : e.mute ? 'Muted' : e.volFollow ? 'Windows volume' : 'Windows volume of your speakers';
+}
+let volHeld = false, volSent = -1e9, volTimer = 0;
+function showVol() { const v = $('#vol'); $('#volVal').textContent = `${v.value} %`; v.style.setProperty('--fill', `${v.value}%`); }
+$('#vol').addEventListener('pointerdown', () => { volHeld = true; });
+['pointerup', 'pointercancel', 'blur'].forEach(ev => $('#vol').addEventListener(ev, () => { volHeld = false; }));
+$('#vol').addEventListener('input', () => {
+  showVol(); volSent = performance.now();
+  if (!volTimer) volTimer = setTimeout(() => { volTimer = 0; volSent = performance.now(); api('volume', { v: $('#vol').value / 100 }); }, 50);
+});
+$('#muteBtn').addEventListener('click', () => { if (state) api('mute', { v: state.engine.mute ? 0 : 1 }); });
+$('#ovPresetSel').addEventListener('change', e => { e.target.dataset.sent = '1'; api('preset', { id: e.target.value }); });
+
 function renderApp() {
   if (!appInfo) return;
   applyTheme(appInfo);
@@ -721,6 +785,7 @@ function onMeters(m) {
   const pk = Math.max(...m.pk);
   if (pk >= outPeakHold || now - outPeakT > 1000) { outPeakHold = pk; outPeakT = now; }
   $('#ovPeak').textContent = outPeakHold > -90 ? outPeakHold.toFixed(1) : '–';
+  $('#ovPeakSub').textContent = outPeakHold <= -90 ? 'Silent' : m.lim < -0.5 ? 'Limiter is protecting' : 'No clipping';
   $('#enLim').textContent = m.lim < -0.05 ? `${m.lim.toFixed(1)} dB` : 'idle';
   history.push({ t: now, v: [Math.max(m.rms[0], m.rms[1]), m.rms[2], m.rms[3], Math.max(m.rms[4], m.rms[5])] });
 }
@@ -756,6 +821,8 @@ async function init() {
   renderApp();
   buildRoom(); buildPlan(); buildMeters(); buildChips(); buildPresets(); buildParams();
   renderRoom(true);
+  let last = null; try { last = localStorage.getItem('page'); } catch { /* private window */ }
+  if (PAGES.includes(last)) setPage(last);
   sizeCanvases();
   connect();
   requestAnimationFrame(frame);
