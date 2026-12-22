@@ -2,6 +2,11 @@
 
 All notable changes to BetterAudioForWindows (called SurroundSwitch up to 0.1.1). Versions follow [Semantic Versioning](https://semver.org/).
 
+## [Unreleased]
+
+### Added
+- MIT license (`LICENSE`), also shown in the exe's file properties.
+
 ## [0.2.0-beta] - 2026-12-22
 
 ### Renamed

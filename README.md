@@ -250,3 +250,7 @@ Time-domain stages then add:
 - UI: [Argus design principles](https://argustask.com/en/docs/design/)
 
 Dolby, Pro Logic, Sony, Digital Cinema Sound, THX, Harman, KEF, PlayStation and Xbox are trademarks of their owners. BetterAudioForWindows is not affiliated with any of them.
+
+## License
+
+[MIT](LICENSE) © 2026 brucegrapes. You may use, copy, change and share BetterAudioForWindows, also in commercial or closed-source software, as long as the copyright notice and the license text come with it. It comes without any warranty.

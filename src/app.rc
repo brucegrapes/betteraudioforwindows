@@ -17,6 +17,7 @@ BEGIN
         BLOCK "040904B0"
         BEGIN
             VALUE "FileDescription", "BetterAudioForWindows - stereo to 5.1 upmixer"
+            VALUE "LegalCopyright", "Copyright (c) 2026 brucegrapes. MIT License."
             VALUE "FileVersion", "0.2.0-beta"
             VALUE "InternalName", "BetterAudioForWindows"
             VALUE "OriginalFilename", "BetterAudioForWindows.exe"
