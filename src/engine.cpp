@@ -29,24 +29,29 @@ static const int kMaxBlock = 9600;
 static const PROPERTYKEY kDevFormatKey = {{0xf19f064d, 0x082c, 0x4e27, {0xbc, 0x73, 0x68, 0x82, 0xa1, 0xbb, 0x8e, 0x4c}}, 0};
 
 // ------------------------------------------------------------------------------------------------
-// Single-producer / single-consumer ring of stereo frames
+// Single-producer / single-consumer ring of 5.1 frames
 // ------------------------------------------------------------------------------------------------
 class Ring {
 public:
-    void init(size_t frames) { cap_ = frames; buf_.assign(frames * 2, 0.f); r_ = 0; w_ = 0; }
+    static constexpr size_t kC = 6;
+    void init(size_t frames) { cap_ = frames; buf_.assign(frames * kC, 0.f); r_ = 0; w_ = 0; }
     size_t avail() const { return (size_t)(w_.load(std::memory_order_acquire) - r_.load(std::memory_order_relaxed)); }
     size_t write(const float* s, size_t n) {
         uint64_t w = w_.load(std::memory_order_relaxed), r = r_.load(std::memory_order_acquire);
         size_t freeF = cap_ - (size_t)(w - r);
         if (n > freeF) n = freeF;
-        for (size_t i = 0; i < n; i++) { size_t k = (size_t)((w + i) % cap_); buf_[2 * k] = s[2 * i]; buf_[2 * k + 1] = s[2 * i + 1]; }
+        size_t k = (size_t)(w % cap_), a = std::min(n, cap_ - k);
+        memcpy(&buf_[k * kC], s, a * kC * sizeof(float));
+        if (n > a) memcpy(buf_.data(), s + a * kC, (n - a) * kC * sizeof(float));
         w_.store(w + n, std::memory_order_release);
         return n;
     }
     size_t read(float* d, size_t n) {
         uint64_t r = r_.load(std::memory_order_relaxed), w = w_.load(std::memory_order_acquire);
         size_t av = (size_t)(w - r); if (n > av) n = av;
-        for (size_t i = 0; i < n; i++) { size_t k = (size_t)((r + i) % cap_); d[2 * i] = buf_[2 * k]; d[2 * i + 1] = buf_[2 * k + 1]; }
+        size_t k = (size_t)(r % cap_), a = std::min(n, cap_ - k);
+        memcpy(d, &buf_[k * kC], a * kC * sizeof(float));
+        if (n > a) memcpy(d + a * kC, buf_.data(), (n - a) * kC * sizeof(float));
         r_.store(r + n, std::memory_order_release);
         return n;
     }
@@ -70,9 +75,10 @@ struct Worker {
     std::atomic<int> route{0};           // 0 = app plays on the 5.1 output (Fill), 1 = app routed to the silent sink (Full)
     std::atomic<int> action{ACT_NONE};
     Ring ring;
-    ULONGLONG lastActive = 0, created = 0;
+    ULONGLONG lastActive = 0, created = 0, retireAt = 0;   // control thread only
     // render-thread only
     float gain = 0; int dest = DEST_NONE; bool primed = false;
+    DriftResampler rs; DriftControl drift;
     std::atomic<uint64_t> inFrames{0};             // written by the capture thread
     uint64_t outFrames = 0, skipFrames = 0, lastIn = 0, lastOut = 0;  // render thread only (diagnostics)
     Worker() { for (auto& l : lvl) l = -120.f; }
@@ -229,7 +235,7 @@ static void CaptureMain(Worker* w) {
     w->status = 1;
     Log("capture: started pid %lu (%s), %d ch", w->pid, w->key.c_str(), chans);
 
-    std::vector<float> st(2 * kMaxBlock);
+    std::vector<float> st(6 * kMaxBlock);
     double acc[6] = {}; size_t win = 0;
     int multiWins = 0, stereoWins = 0;
     while (!w->stop.load()) {
@@ -244,9 +250,12 @@ static void CaptureMain(Worker* w) {
                 UINT32 m = std::min<UINT32>(kMaxBlock, n - off);
                 for (UINT32 i = 0; i < m; i++) {
                     const float* fr = s + (size_t)(off + i) * chans;
-                    float l = silent ? 0.f : fr[0], r = silent ? 0.f : fr[1];
-                    st[2 * i] = l; st[2 * i + 1] = r;
-                    if (!silent) for (int c = 0; c < chans; c++) acc[c] += (double)fr[c] * fr[c];
+                    float* d = &st[6 * (size_t)i];
+                    for (int c = 0; c < 6; c++) {
+                        // a single NaN from an app would otherwise stay in the filters forever
+                        float v = silent || c >= chans || !Finite(fr[c]) ? 0.f : std::max(-4.f, std::min(4.f, fr[c]));
+                        d[c] = v; acc[c] += (double)v * v;
+                    }
                 }
                 w->ring.write(st.data(), m);
             }
@@ -303,21 +312,67 @@ void Engine::Changed(bool persist) {
 
 void Engine::SetMode(int m) { { std::lock_guard<std::mutex> lk(sm_); s_.mode = std::max(0, std::min(2, m)); } kick_ = true; Changed(true); }
 int Engine::Mode() { std::lock_guard<std::mutex> lk(sm_); return s_.mode; }
-void Engine::ApplyPreset(const std::string& id) {
-    const Preset* p = FindPreset(id.c_str()); if (!p) return;
-    { std::lock_guard<std::mutex> lk(sm_); memcpy(s_.params, p->v, sizeof(s_.params)); s_.preset = id; }
-    paramVer_++; Changed(true);
+// Built-in or saved preset by id. Call with sm_ held (or on a private copy of the settings).
+static const float* PresetValues(const Settings& s, const std::string& id, std::string* name = nullptr) {
+    if (const Preset* p = FindPreset(id.c_str())) { if (name) *name = p->name; return p->v; }
+    for (auto& u : s.userPresets) if (u.id == id) { if (name) *name = u.name; return u.v; }
+    return nullptr;
+}
+bool Engine::ApplyPreset(const std::string& id) {
+    {
+        std::lock_guard<std::mutex> lk(sm_);
+        const float* v = PresetValues(s_, id); if (!v) return false;
+        memcpy(s_.params, v, sizeof(s_.params)); s_.preset = id;
+    }
+    paramVer_++; Changed(true); return true;
+}
+bool Engine::SavePreset(const std::string& raw) {
+    std::string name;
+    for (char c : raw) if ((unsigned char)c >= 0x20 && c != '|') name += c;
+    while (!name.empty() && name.back() == ' ') name.pop_back();
+    name.erase(0, std::min(name.size(), name.find_first_not_of(' ')));
+    if (name.empty() || name.size() > 120) return false;
+    {
+        std::lock_guard<std::mutex> lk(sm_);
+        for (auto& p : kPresets) if (Lower(p.name) == Lower(name)) return false;   // built-ins stay as they are
+        UserPreset* u = nullptr;
+        for (auto& x : s_.userPresets) if (Lower(x.name) == Lower(name)) u = &x;
+        if (!u) {
+            if (s_.userPresets.size() >= kMaxUserPresets) return false;
+            int n = 1; while (PresetValues(s_, "user" + std::to_string(n))) n++;
+            s_.userPresets.push_back({}); u = &s_.userPresets.back(); u->id = "user" + std::to_string(n);
+        }
+        u->name = name; memcpy(u->v, s_.params, sizeof(u->v)); s_.preset = u->id;
+    }
+    Changed(true); return true;
+}
+bool Engine::DeletePreset(const std::string& id) {
+    {
+        std::lock_guard<std::mutex> lk(sm_);
+        auto& v = s_.userPresets;
+        auto it = std::find_if(v.begin(), v.end(), [&](const UserPreset& u) { return u.id == id; });
+        if (it == v.end()) return false;
+        v.erase(it);
+        if (s_.preset == id) { s_.preset = kPresets[0].id; memcpy(s_.params, kPresets[0].v, sizeof(s_.params)); }
+    }
+    paramVer_++; Changed(true); return true;
 }
 void Engine::SetParam(int id, float v) {
     if (id < 0 || id >= P_COUNT) return;
     { std::lock_guard<std::mutex> lk(sm_); s_.params[id] = ClampParam(id, v); }
     paramVer_++; Changed(true);
 }
-void Engine::SetRule(const std::string& key, int rule) {
+bool Engine::SetRule(const std::string& key, int rule) {
+    if (key.empty() || key.size() > 260 || rule < RULE_DEFAULT || rule > RULE_OFF) return false;
+    for (char c : key) if ((unsigned char)c < 0x20 || c == '=') return false;   // would corrupt settings.ini
     { std::lock_guard<std::mutex> lk(sm_); if (rule == RULE_DEFAULT) s_.rules.erase(key); else s_.rules[key] = rule; }
-    kick_ = true; Changed(true);
+    kick_ = true; Changed(true); return true;
 }
 void Engine::SetBypass(bool b) { bypass_ = b; Changed(false); }
+void Engine::SetViewers(int n) {
+    // Last dashboard gone: a compare button held at that moment would never be released.
+    if (viewers_.exchange(n) > 0 && n == 0 && bypass_) SetBypass(false);
+}
 void Engine::SpeakerTest(int ch) {
     if (ch < 0 || ch > 5) { testCh_ = -1; testUntil_ = 0; return; }
     testCh_ = ch; testUntil_ = GetTickCount64() + 2000;
@@ -333,10 +388,9 @@ Settings Engine::GetSettings() { std::lock_guard<std::mutex> lk(sm_); return s_;
 int Engine::UpmixingCount() { std::lock_guard<std::mutex> lk(sm_); int n = 0; for (auto& a : apps_) if (a.second->upmixing) n++; return n; }
 std::string Engine::PresetName() {
     std::lock_guard<std::mutex> lk(sm_);
-    const Preset* p = FindPreset(s_.preset.c_str());
-    if (!p) return "Custom";
-    bool mod = memcmp(p->v, s_.params, sizeof(s_.params)) != 0;
-    return std::string(p->name) + (mod ? " (edited)" : "");
+    std::string name; const float* v = PresetValues(s_, s_.preset, &name);
+    if (!v) return "Custom";
+    return name + (memcmp(v, s_.params, sizeof(s_.params)) != 0 ? " (edited)" : "");
 }
 
 static bool EligibleFor(const std::string& key, int mode, const std::map<std::string, int>& rules) {
@@ -411,9 +465,9 @@ void Engine::Scan(bool devicesToo) {
         if (!cfg.sinkMatch.empty()) hs = byName(cfg.sinkMatch, snk);
         if (!hs && !cfg.sinkId.empty()) hs = byId(cfg.sinkId, snk);
         if (!hs) hs = byName(L"Steam Streaming Speakers", snk);
-        if (hs && ht && snk.id == tgt.id) hs = false;
+        if (hs && ht && snk.id == tgt.id && !cfg.sinkTest) hs = false;
         std::lock_guard<std::mutex> lk(sm_);
-        if (ht != haveTarget_ || tgt.id != target_.id || hs != haveSink_ || snk.id != sink_.id) stateVersion++;
+        if (ht != haveTarget_ || tgt.id != target_.id || hs != haveSink_ || snk.id != sink_.id || snk.isDefault != sink_.isDefault) stateVersion++;
         devices_ = devs; target_ = tgt; sink_ = snk; haveTarget_ = ht; haveSink_ = hs;
     }
 
@@ -454,9 +508,24 @@ void Engine::Scan(bool devicesToo) {
 
     for (auto it = failedPids_.begin(); it != failedPids_.end();) { if (now - it->second > 15000) it = failedPids_.erase(it); else ++it; }
 
+    // Process loopback captures a whole process tree. If an app and one of its child processes both
+    // play sound, the app's capture already contains the child: capturing both would double it.
+    std::map<DWORD, DWORD> coveredBy;
+    auto wants = [&](const PidInfo& pi) { return (pi.active && EligibleFor(pi.key, cfg.mode, cfg.rules)) || pi.onSink; };
+    for (auto& kv : pids) {
+        DWORD cur = kv.first;
+        for (int i = 0; i < 10; i++) {
+            auto a = procs.find(cur); if (a == procs.end() || a->second.ppid == cur) break;
+            cur = a->second.ppid;
+            auto b = pids.find(cur);
+            if (b != pids.end() && !b->second.key.empty() && b->second.onSink == kv.second.onSink && (byPid.count(cur) || wants(b->second)) && !failedPids_.count(cur)) coveredBy[kv.first] = cur;
+        }
+    }
+    for (auto& kv : coveredBy) if (pids[kv.first].active && !pids[kv.second].active) pids[kv.second].active = true;
+
     for (auto& kv : pids) {
         DWORD pid = kv.first; auto& pi = kv.second;
-        if (pi.key.empty()) continue;
+        if (pi.key.empty() || coveredBy.count(pid)) continue;
         bool eligible = EligibleFor(pi.key, cfg.mode, cfg.rules);
         // Apps routed to the silent sink are captured even while paused: without us they are inaudible.
         bool need = (pi.active && eligible) || pi.onSink;
@@ -467,7 +536,7 @@ void Engine::Scan(bool devicesToo) {
         }
         if (need && !failedPids_.count(pid)) {
             auto w = std::make_shared<Worker>();
-            w->pid = pid; w->key = pi.key; w->ring.init(kRate); w->lastActive = now; w->created = now;
+            w->pid = pid; w->key = pi.key; w->ring.init(kRate); w->rs.init(kMaxBlock); w->lastActive = now; w->created = now;
             Worker* raw = w.get();
             w->th = std::thread([raw] { CaptureMain(raw); });
             { std::lock_guard<std::mutex> lk(wm_); workers_.push_back(w); }
@@ -481,11 +550,19 @@ void Engine::Scan(bool devicesToo) {
         bool eligible = pit != pids.end() && EligibleFor(w->key, cfg.mode, cfg.rules);
         bool onSink = pit != pids.end() && pit->second.onSink;
         bool idleTooLong = !onSink && now - w->lastActive > 6000;
-        if (!alive || w->status == -1 || pit == pids.end() || (!eligible && !onSink) || idleTooLong) {
+        if (!alive || w->status == -1) {
             if (w->status == -1) failedPids_[kv.first] = now;
             StopWorker(w);
             continue;
         }
+        if (pit == pids.end() || (!eligible && !onSink) || idleTooLong || coveredBy.count(kv.first)) {
+            // fade out first (the render thread ramps to silence), stop on a later pass
+            w->action = ACT_NONE;
+            if (!w->retireAt) { w->retireAt = now; retiring_ = true; }
+            else if (now - w->retireAt >= 60) StopWorker(w);
+            continue;
+        }
+        w->retireAt = 0;
         int route = onSink ? 1 : 0;
         int content = w->content.load();
         int action;
@@ -498,7 +575,7 @@ void Engine::Scan(bool devicesToo) {
     {
         std::vector<std::shared_ptr<Worker>> ws; { std::lock_guard<std::mutex> lk(wm_); ws = workers_; }
         std::lock_guard<std::mutex> lk(sm_);
-        for (auto& a : apps_) { a.second->pids.clear(); a.second->active = false; a.second->onTarget = a.second->onSink = false; a.second->upmixing = false; a.second->level = -120; }
+        for (auto& a : apps_) { a.second->pids.clear(); a.second->active = false; a.second->onTarget = a.second->onSink = false; a.second->upmixing = a.second->failed = false; a.second->level = -120; }
         for (auto& kv : pids) {
             auto& pi = kv.second; if (pi.key.empty()) continue;
             auto& ap = apps_[pi.key];
@@ -509,7 +586,7 @@ void Engine::Scan(bool devicesToo) {
             ap->onTarget |= pi.onTarget; ap->onSink |= pi.onSink;
             ap->level = std::max(ap->level, ToDb(pi.peak));
             ap->content = pi.content != CONTENT_UNKNOWN ? pi.content : ap->content;
-            ap->failed = failedPids_.count(kv.first) > 0;
+            ap->failed |= failedPids_.count(kv.first) > 0;
         }
         for (auto& w : ws) {
             auto it = apps_.find(w->key); if (it == apps_.end()) continue;
@@ -518,6 +595,10 @@ void Engine::Scan(bool devicesToo) {
             if (w->action == ACT_UPMIX && w->status == 1) ap->upmixing = true;
             ap->route = w->route;
             float lv = std::max(w->lvl[0].load(), w->lvl[1].load()); ap->level = std::max(ap->level, lv);
+        }
+        for (auto& c : coveredBy) {
+            auto child = apps_.find(pids[c.first].key), parent = apps_.find(pids[c.second].key);
+            if (child != apps_.end() && parent != apps_.end() && parent->second->upmixing && pids[c.first].active) child->second->upmixing = true;
         }
         for (auto it = apps_.begin(); it != apps_.end();) { if (now - it->second->lastSeen > 10 * 60 * 1000) it = apps_.erase(it); else ++it; }
         for (auto& a : apps_) {
@@ -563,23 +644,59 @@ void Engine::EnsureMonitor(bool want) {
     }
 }
 
+// Apps are captured before the volume of the silent output is applied. When that output is the Windows
+// default, the volume keys and the taskbar slider control it and would change nothing audible, so its
+// volume and mute are applied to our Full-mode sound instead. When another output is the default, the
+// slider belongs to that output and Full mode is left alone.
+// The volume is only ever changed when the user moves the slider or presses mute in the dashboard.
+void Engine::SetVolume(float v) { if (Finite(v)) volReq_ = std::max(0.f, std::min(1.f, v)); }
+void Engine::SetMute(bool m) { muteReq_ = m ? 1 : 0; }
+void Engine::FollowSinkVolume(IMMDeviceEnumerator* en) {
+    std::wstring id; bool follow = false;
+    {
+        std::lock_guard<std::mutex> lk(sm_);
+        if (haveSink_ && (sink_.isDefault || s_.sinkTest)) { id = sink_.id; follow = true; }
+        else if (haveTarget_) id = target_.id;
+    }
+    if (id != volDevId_) { vol_.Reset(); volDevId_ = id; volReq_ = -1.f; muteReq_ = -1; stateVersion++; }
+    if (volFollow_.exchange(follow) != follow) stateVersion++;
+    if (!follow) sinkGain_ = 1.f;
+    if (id.empty() || !en) { winVol_ = -1.f; return; }
+    if (!vol_) { ComPtr<IMMDevice> d; if (FAILED(en->GetDevice(id.c_str(), &d)) || FAILED(d->Activate(__uuidof(IAudioEndpointVolume), CLSCTX_ALL, nullptr, &vol_))) return; }
+    float rv = volReq_.exchange(-1.f); int rm = muteReq_.exchange(-1);
+    if (rv >= 0.f) vol_->SetMasterVolumeLevelScalar(rv, nullptr);
+    if (rm >= 0) vol_->SetMute(rm, nullptr);
+    float db = 0, pos = 0; BOOL mute = FALSE;
+    if (FAILED(vol_->GetMasterVolumeLevel(&db)) || FAILED(vol_->GetMasterVolumeLevelScalar(&pos)) || FAILED(vol_->GetMute(&mute))) { vol_.Reset(); return; }   // keep the last level
+    if (follow) sinkGain_ = mute || pos <= 0.f ? 0.f : DbToLin(std::min(0.f, db));
+    bool m = mute != FALSE, changed = fabsf(winVol_.exchange(pos) - pos) > 1e-4f;
+    if (winMute_.exchange(m) != m || changed) stateVersion++;
+}
+
 void Engine::ControlMain() {
     CoInitializeEx(nullptr, COINIT_MULTITHREADED);
     Log("engine: started");
-    ULONGLONG nextScan = 0, nextDev = 0, lastWanted = 0;
+    ComPtr<IMMDeviceEnumerator> volEnum; CoCreateInstance(__uuidof(MMDeviceEnumerator), nullptr, CLSCTX_ALL, IID_PPV_ARGS(&volEnum));
+    ULONGLONG nextScan = 0, nextDev = 0, lastWanted = 0, lastViewed = 0;
     while (!stop_) {
         ULONGLONG now = GetTickCount64();
         bool kicked = kick_.exchange(false);
         if (now >= nextScan || kicked) {
             bool dev = now >= nextDev || kicked;
             Scan(dev);
-            nextScan = now + 1000; if (dev) nextDev = now + 3000;
+            bool busy; { std::lock_guard<std::mutex> lk(wm_); busy = !workers_.empty(); }
+            // off, nothing routed and nobody watching: look less often
+            nextScan = now + (busy || viewers_ > 0 || Mode() != MODE_OFF ? 1000 : 3000); if (dev) nextDev = now + 3000;
+            if (retiring_) { retiring_ = false; nextScan = now + 100; }
         }
+        FollowSinkVolume(volEnum.Get());       // before the output starts, so it never starts too loud
         bool haveWorkers; { std::lock_guard<std::mutex> lk(wm_); haveWorkers = !workers_.empty(); }
         bool testing = testCh_ >= 0 && GetTickCount64() < testUntil_;
         if (haveWorkers || testing) lastWanted = now;
         EnsureRender(now - lastWanted < 3000);
-        EnsureMonitor(true);
+        // The meters need a capture stream on the speakers and constant FFTs: only while someone looks.
+        if (viewers_ > 0) lastViewed = now;
+        EnsureMonitor(lastViewed && now - lastViewed < 3000);
         Sleep(100);
     }
     // shutdown
@@ -587,6 +704,7 @@ void Engine::ControlMain() {
     for (auto& w : ws) StopWorker(w);
     renderRun_ = false; if (render_.joinable()) render_.join();
     monitorRun_ = false; if (monitor_.joinable()) monitor_.join();
+    vol_.Reset(); volDevId_.clear(); volEnum.Reset();
     Log("engine: stopped");
     CoUninitialize();
 }
@@ -595,12 +713,24 @@ void Engine::ControlMain() {
 // Render thread: one shared-mode 5.1 stream on the target output
 // ------------------------------------------------------------------------------------------------
 void Engine::RenderMain() {
+    bool force71; { std::lock_guard<std::mutex> lk(sm_); force71 = s_.force71; }   // --out71, testing only
     ThreadAudioSetup ts(true);
     ComPtr<IMMDeviceEnumerator> en; ComPtr<IMMDevice> dev; ComPtr<IAudioClient> ac;
     HRESULT hr = CoCreateInstance(__uuidof(MMDeviceEnumerator), nullptr, CLSCTX_ALL, IID_PPV_ARGS(&en));
     if (SUCCEEDED(hr)) hr = en->GetDevice(renderDevId_.c_str(), &dev);
     if (SUCCEEDED(hr)) hr = dev->Activate(__uuidof(IAudioClient), CLSCTX_ALL, nullptr, &ac);
-    auto fmt = FloatFmt(6, kRate, 0x3F);
+    // Match the speaker setup: 5.1 with back or side surrounds as configured, 7.1 natively.
+    int outCh = 6; DWORD mask = 0x3F;
+    { WAVEFORMATEX* mf = nullptr;
+      if (SUCCEEDED(hr) && SUCCEEDED(ac->GetMixFormat(&mf)) && mf) {
+          DWORD m = mf->wFormatTag == WAVE_FORMAT_EXTENSIBLE ? ((WAVEFORMATEXTENSIBLE*)mf)->dwChannelMask : 0;
+          if (mf->nChannels == 6 && m == 0x60F) mask = m;
+          else if (mf->nChannels == 8 && m == 0x63F) { outCh = 8; mask = 0x63F; }
+          CoTaskMemFree(mf);
+      } }
+    if (force71) { outCh = 8; mask = 0x63F; }
+    outCh_ = outCh;
+    auto fmt = FloatFmt(outCh, kRate, mask);
     if (SUCCEEDED(hr)) hr = ac->Initialize(AUDCLNT_SHAREMODE_SHARED, AUDCLNT_STREAMFLAGS_EVENTCALLBACK | AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM | AUDCLNT_STREAMFLAGS_SRC_DEFAULT_QUALITY, 200000, 0, (WAVEFORMATEX*)&fmt, nullptr);
     if (FAILED(hr)) { Log("render: init failed %08x", (unsigned)hr); renderFailed_ = true; Sleep(1000); return; }
     HANDLE ev = CreateEventW(nullptr, FALSE, FALSE, nullptr);
@@ -617,18 +747,20 @@ void Engine::RenderMain() {
     full.init(kRate, 1024, false);
     float prm[P_COUNT]; int localVer = -1, localRoomVer = -1;
     float roomGain[6] = {1, 1, 1, 1, 1, 1};   // Full-mode level compensation, also used for the test sound
-    std::vector<float> inFill(2 * kMaxBlock), inFull(2 * kMaxBlock), pass(2 * kMaxBlock), tmp(2 * kMaxBlock), outA(6 * kMaxBlock), outB(6 * kMaxBlock), mix(6 * kMaxBlock);
+    std::vector<float> inFill(2 * kMaxBlock), inFull(2 * kMaxBlock), pass(6 * kMaxBlock), tmp(6 * kMaxBlock), outA(6 * kMaxBlock), outB(6 * kMaxBlock), mix(6 * kMaxBlock);
     std::vector<std::shared_ptr<Worker>> snap; snap.reserve(64);
+    SurroundExpander expand; expand.init(kRate);
+    int quietFill = kRate, quietFull = kRate;   // samples of silent input: an idle upmixer is skipped
     PinkNoise pink; double testPhase = 0;
     double oursAcc[6] = {}; size_t oursN = 0;
     double fillSum = 0; int fillCnt = 0;
     LARGE_INTEGER qf; QueryPerformanceFrequency(&qf);
-    float load = 0;
+    float load = 0, vol = sinkGain_;
     uint64_t renderFrames = 0, diagFrames = 0; LARGE_INTEGER diagT0; QueryPerformanceCounter(&diagT0);
 
     { BYTE* p; if (SUCCEEDED(rc->GetBuffer(targetPad, &p))) rc->ReleaseBuffer(targetPad, AUDCLNT_BUFFERFLAGS_SILENT); }
     ac->Start();
-    Log("render: started (%u frame buffer, %u frame period)", bufFrames, period);
+    Log("render: started (%u frame buffer, %u frame period, %d ch, mask %03lx)", bufFrames, period, outCh, mask);
 
     while (renderRun_) {
         WaitForSingleObject(ev, 200);
@@ -664,8 +796,8 @@ void Engine::RenderMain() {
         { std::unique_lock<std::mutex> lk(wm_, std::try_to_lock); if (lk.owns_lock()) snap.assign(workers_.begin(), workers_.end()); }
         std::fill(inFill.begin(), inFill.begin() + 2 * n, 0.f);
         std::fill(inFull.begin(), inFull.begin() + 2 * n, 0.f);
-        std::fill(pass.begin(), pass.begin() + 2 * n, 0.f);
-        float* dests[3] = {inFill.data(), inFull.data(), pass.data()};
+        std::fill(pass.begin(), pass.begin() + 6 * n, 0.f);
+        bool fedFill = false, fedFull = false;
 
         for (auto& w : snap) {
             int a = w->action.load(), r = w->route.load();
@@ -674,29 +806,46 @@ void Engine::RenderMain() {
             // period is arbitrary, so less than one packet plus margin underruns (measured).
             const size_t jitter = 720;
             size_t av = w->ring.avail();
-            if (!w->primed) { if (av >= jitter + n) w->primed = true; else continue; }
+            if (!w->primed) { if (av >= jitter + n) { w->primed = true; w->drift.reset(); } else continue; }
             if (av > jitter + n + 2400) { w->ring.skip(av - (jitter + n)); w->skipFrames += av - (jitter + n); drops_++; }
-            size_t got = w->ring.read(tmp.data(), n);
+            // Resample by a hair so the app's clock and the speakers' clock stay in step.
+            const double ratio = w->drift.ratio();
+            size_t need = (size_t)w->rs.needed((int)n, ratio), got = w->ring.read(w->rs.tail(), need);
             w->outFrames += got;
-            if (got < n) { std::fill(tmp.begin() + 2 * got, tmp.begin() + 2 * n, 0.f); xruns_++; w->primed = false; }
-            fillSum += (double)w->ring.avail(); fillCnt++;
+            if (got < need) { std::fill(w->rs.tail() + 6 * got, w->rs.tail() + 6 * need, 0.f); xruns_++; w->primed = false; }
+            w->rs.commit((int)need); w->rs.produce(tmp.data(), (int)n, ratio);
+            size_t left = w->ring.avail();
+            w->drift.update((int)left, (int)n);
+            fillSum += (double)left; fillCnt++;
             float tgt = (w->dest == want && want != DEST_NONE) ? 1.f : 0.f;
             float g = w->gain;
-            float* d = w->dest >= 0 ? dests[w->dest] : nullptr;
-            for (UINT32 i = 0; i < n; i++) {
-                g += (tgt - g) * 0.002f;
-                if (d) { d[2 * i] += tmp[2 * i] * g; d[2 * i + 1] += tmp[2 * i + 1] * g; }
+            if (w->dest == DEST_PASS) {       // native 5.1 keeps its centre, subwoofer and rears
+                for (UINT32 i = 0; i < n; i++) { g += (tgt - g) * 0.002f; for (int c = 0; c < 6; c++) pass[6 * i + c] += tmp[6 * i + c] * g; }
+            } else {
+                float* d = w->dest == DEST_FILL ? inFill.data() : w->dest == DEST_FULL ? inFull.data() : nullptr;
+                (w->dest == DEST_FILL ? fedFill : fedFull) |= d != nullptr;
+                for (UINT32 i = 0; i < n; i++) {
+                    g += (tgt - g) * 0.002f;
+                    if (d) { d[2 * i] += tmp[6 * i] * g; d[2 * i + 1] += tmp[6 * i + 1] * g; }
+                }
             }
             w->gain = g;
             if (w->dest != want && g < 1e-3f) { w->dest = want; w->gain = 0; }
         }
 
-        fill.process(inFill.data(), outA.data(), (int)n);
-        full.process(inFull.data(), outB.data(), (int)n);
+        // keep running for a second after the last input so tails and smoothing finish, then rest
+        quietFill = fedFill ? 0 : std::min(kRate, quietFill + (int)n);
+        quietFull = fedFull ? 0 : std::min(kRate, quietFull + (int)n);
+        if (quietFill < kRate) fill.process(inFill.data(), outA.data(), (int)n); else std::fill(outA.begin(), outA.begin() + 6 * n, 0.f);
+        if (quietFull < kRate) full.process(inFull.data(), outB.data(), (int)n); else std::fill(outB.begin(), outB.begin() + 6 * n, 0.f);
         int tch = testCh_.load(); ULONGLONG nowT = GetTickCount64(); bool testOn = tch >= 0 && nowT < testUntil_.load();
+        const float volTgt = sinkGain_;
         for (UINT32 i = 0; i < n; i++) {
-            for (int c = 0; c < 6; c++) mix[6 * i + c] = outA[6 * i + c] + outB[6 * i + c];
-            mix[6 * i] += pass[2 * i] * roomGain[0]; mix[6 * i + 1] += pass[2 * i + 1] * roomGain[1];
+            // last step, after compressor and limiter, so the slider works the same with every preset;
+            // Fill apps already play through the speakers' own volume
+            vol += (volTgt - vol) * 0.001f;
+            if (fabsf(volTgt - vol) < 1e-6f) vol = volTgt;
+            for (int c = 0; c < 6; c++) mix[6 * i + c] = outA[6 * i + c] + (outB[6 * i + c] + pass[6 * i + c] * roomGain[c]) * vol;
             if (testOn) {
                 double env = std::min(1.0, std::min(testPhase / 2400.0, (double)(testUntil_.load() - nowT) / 50.0));
                 // about -20 dBFS (LFE a little hotter, it is band-limited by the sub), level-matched
@@ -719,7 +868,8 @@ void Engine::RenderMain() {
         BYTE* p = nullptr;
         hr = rc->GetBuffer(n, &p);
         if (FAILED(hr)) { Log("render: GetBuffer failed %08x", (unsigned)hr); renderFailed_ = true; break; }
-        memcpy(p, mix.data(), sizeof(float) * 6 * n);
+        if (outCh == 8) expand.process(mix.data(), (float*)p, (int)n);
+        else memcpy(p, mix.data(), sizeof(float) * 6 * n);
         rc->ReleaseBuffer(n, 0);
 
         LARGE_INTEGER t1; QueryPerformanceCounter(&t1);
@@ -728,22 +878,22 @@ void Engine::RenderMain() {
         cpu_ = load;
         if (fillCnt > 50) {
             double ringMs = fillSum / fillCnt * 1000.0 / kRate, padMs = (double)targetPad * 1000.0 / kRate;
-            latFill_ = (float)(10.0 + ringMs + 512 * 1000.0 / kRate + padMs);
-            latFull_ = (float)(10.0 + ringMs + 1024 * 1000.0 / kRate + padMs);
+            latFill_ = (float)(10.0 + ringMs + (512 + fill.lookahead()) * 1000.0 / kRate + padMs);
+            latFull_ = (float)(10.0 + ringMs + full.latency() * 1000.0 / kRate + padMs);
             fillSum = 0; fillCnt = 0;
         }
         limDb_ = ToDb(std::min(fill.limiterGain(), full.limiterGain()));
 
-        // diagnostics every 10 s: device consumption vs. what each capture delivers
+        // diagnostics once a minute (after 10 s the first time): device consumption vs. what each capture delivers
         renderFrames += n;
         LARGE_INTEGER tn; QueryPerformanceCounter(&tn);
         double el = (double)(tn.QuadPart - diagT0.QuadPart) / qf.QuadPart;
-        if (el >= 10.0) {
+        if (el >= (diagFrames ? 60.0 : 10.0)) {
             Log("render: %.0f frames/s, padding %u, underruns %d, resyncs %d", (renderFrames - diagFrames) / el, pad, xruns_.load(), drops_.load());
             for (auto& w : snap) {
                 uint64_t in = w->inFrames.load();
-                Log("  pid %lu %s: in %.0f/s, out %.0f/s, skipped %llu, buffered %zu", w->pid, w->key.c_str(), (in - w->lastIn) / el, (w->outFrames - w->lastOut) / el,
-                    (unsigned long long)w->skipFrames, w->ring.avail());
+                Log("  pid %lu %s: in %.0f/s, out %.0f/s, skipped %llu, buffered %zu, clock %+.0f ppm", w->pid, w->key.c_str(), (in - w->lastIn) / el, (w->outFrames - w->lastOut) / el,
+                    (unsigned long long)w->skipFrames, w->ring.avail(), (w->drift.ratio() - 1) * 1e6);
                 w->lastIn = in; w->lastOut = w->outFrames;
             }
             diagT0 = tn; diagFrames = renderFrames;
@@ -805,13 +955,15 @@ void Engine::MonitorMain() {
             bool silent = (fl & AUDCLNT_BUFFERFLAGS_SILENT) != 0;
             for (UINT32 i = 0; i < n; i++) {
                 for (int c = 0; c < 6; c++) {
-                    float v = 0;
-                    if (!silent && c < C) {
-                        size_t idx = (size_t)i * C + c;
-                        if (isFloat) v = ((const float*)p)[idx];
-                        else if (bits == 16) v = ((const int16_t*)p)[idx] / 32768.f;
-                        else if (bits == 32) v = ((const int32_t*)p)[idx] / 2147483648.f;
-                    }
+                    auto at = [&](int ch) {
+                        size_t idx = (size_t)i * C + ch;
+                        if (isFloat) return ((const float*)p)[idx];
+                        if (bits == 16) return ((const int16_t*)p)[idx] / 32768.f;
+                        if (bits == 32) return ((const int32_t*)p)[idx] / 2147483648.f;
+                        return 0.f;
+                    };
+                    float v = silent || c >= C ? 0.f : at(c);
+                    if (C == 8 && c >= 4 && !silent) v = 0.70710678f * (v + at(c + 2));   // 7.1: back + side as one rear level
                     sum[c] += (double)v * v; pk[c] = std::max(pk[c], fabsf(v));
                     ring[c][rpos] = v;
                 }
@@ -887,8 +1039,16 @@ std::string Engine::StateJson() {
     static const char* kContent[] = {"unknown", "stereo", "multi", "silent"};
     std::lock_guard<std::mutex> lk(sm_);
     std::string j = "{\"mode\":" + std::to_string(s_.mode) + ",\"preset\":" + JStr(s_.preset);
-    const Preset* pr = FindPreset(s_.preset.c_str());
-    j += ",\"edited\":" + std::string(pr && memcmp(pr->v, s_.params, sizeof(s_.params)) != 0 ? "true" : "false");
+    const float* pv = PresetValues(s_, s_.preset);
+    j += ",\"userPresets\":[";
+    for (size_t i = 0; i < s_.userPresets.size(); i++) {
+        auto& u = s_.userPresets[i];
+        j += (i ? ",{\"id\":" : "{\"id\":") + JStr(u.id) + ",\"name\":" + JStr(u.name) + ",\"v\":[";
+        for (int k = 0; k < P_COUNT; k++) { if (k) j += ","; j += JNum(u.v[k]); }
+        j += "]}";
+    }
+    j += "]";
+    j += ",\"edited\":" + std::string(pv && memcmp(pv, s_.params, sizeof(s_.params)) != 0 ? "true" : "false");
     j += ",\"bypass\":" + std::string(bypass_ ? "true" : "false");
     j += ",\"params\":[";
     for (int i = 0; i < P_COUNT; i++) { if (i) j += ","; j += JNum(s_.params[i]); }
@@ -927,7 +1087,7 @@ std::string Engine::StateJson() {
     }
     j += "],\"engine\":{\"render\":" + std::string(renderRun_.load() ? "true" : "false") + ",\"monitor\":" + (monitorRun_.load() ? "true" : "false") +
          ",\"latFill\":" + JNum(latFill_.load(), 0) + ",\"latFull\":" + JNum(latFull_.load(), 0) + ",\"cpu\":" + JNum(cpu_.load(), 1) +
-         ",\"xruns\":" + std::to_string(xruns_.load()) + ",\"drops\":" + std::to_string(drops_.load()) + "}";
+         ",\"outCh\":" + std::to_string(renderRun_ ? outCh_.load() : 0) + ",\"vol\":" + JNum(winVol_) + ",\"mute\":" + (winMute_ ? "true" : "false") + ",\"volFollow\":" + (volFollow_ ? "true" : "false") + ",\"xruns\":" + std::to_string(xruns_.load()) + ",\"drops\":" + std::to_string(drops_.load()) + "}";
     j += ",\"warnings\":[";
     std::vector<std::string> warn;
     if (!haveTarget_) warn.push_back("No 5.1 (6-channel) output was found. Set your speakers to 5.1 in Windows Sound settings, or pick an output below.");

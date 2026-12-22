@@ -11,6 +11,7 @@
 #include <string>
 #include <cstdio>
 #include <cstdlib>
+#include <cstdint>
 
 namespace dsp {
 
@@ -88,7 +89,9 @@ inline const Preset* FindPreset(const char* id) {
     return nullptr;
 }
 inline void DefaultParams(float* p) { for (int i = 0; i < P_COUNT; i++) p[i] = kPresets[0].v[i]; }
-inline float ClampParam(int id, float v) { return std::min(kParams[id].max, std::max(kParams[id].min, v)); }
+// Bit test, because /fp:fast lets the compiler assume isfinite() is always true.
+inline bool Finite(float v) { uint32_t u; memcpy(&u, &v, 4); return (u & 0x7f800000u) != 0x7f800000u; }
+inline float ClampParam(int id, float v) { if (!Finite(v)) return kParams[id].def; return std::min(kParams[id].max, std::max(kParams[id].min, v)); }
 
 // ----------------------------------------------------------------------------------------------
 // Building blocks
@@ -164,6 +167,116 @@ struct Delay {
 
 inline float DbToLin(float db) { return powf(10.f, db / 20.f); }
 
+// Look-ahead peak limiter (gain computer; the caller delays the audio by delay() samples).
+// The gain is the minimum needed over look-ahead + hold, released exponentially, then averaged over
+// the look-ahead, so it has already reached the needed value when the peak arrives: no clipping and
+// no abrupt gain steps. The hold must span half a cycle of the lowest frequency, otherwise the gain
+// follows the waveform itself and adds harmonics (audible as unnatural, "farty" bass).
+class PeakLimiter {
+public:
+    void init(int fs, int lookahead, float holdMs, float releaseMs, float ceiling) {
+        la_ = std::max(1, lookahead); win_ = la_ + (int)(holdMs * fs / 1000.f); ceil_ = ceiling;
+        rel_ = 1.f - expf(-1000.f / (releaseMs * fs));
+        val_.assign((size_t)win_ + 1, 1.f); idx_.assign((size_t)win_ + 1, 0); head_ = count_ = 0; t_ = 0;
+        box_.assign(la_, 1.f); sum_ = la_; bp_ = 0; g_ = 1.f; last_ = 1.f;
+    }
+    int delay() const { return la_ - 1; }
+    float gain() const { return last_; }
+    float next(float peak) {
+        const int cap = win_ + 1;
+        float need = peak > ceil_ ? ceil_ / peak : 1.f;
+        while (count_ && val_[(head_ + count_ - 1) % cap] >= need) count_--;       // sliding minimum
+        int e = (head_ + count_) % cap; val_[e] = need; idx_[e] = t_; count_++;
+        if (idx_[head_] <= t_ - win_) { head_ = (head_ + 1) % cap; count_--; }
+        t_++;
+        float target = val_[head_];
+        if (target < g_) g_ = target; else g_ += (target - g_) * rel_;
+        sum_ += (double)g_ - box_[bp_]; box_[bp_] = g_; if (++bp_ >= la_) bp_ = 0;
+        return last_ = std::min(1.f, (float)(sum_ / la_));
+    }
+private:
+    int la_ = 1, win_ = 1, head_ = 0, count_ = 0, bp_ = 0; int64_t t_ = 0;
+    float ceil_ = 1, rel_ = 0, g_ = 1, last_ = 1; double sum_ = 1;
+    std::vector<float> val_, box_; std::vector<int64_t> idx_;
+};
+
+// Variable-ratio resampler for ratios within about 0.1 % of 1: absorbs the difference between the
+// clock an app's audio is captured on and the clock of the speakers (typically 10-200 ppm), which
+// would otherwise empty or overfill the buffer in between. 32-tap Kaiser-windowed sinc.
+class DriftResampler {
+public:
+    static constexpr int kCh = 6, kTaps = 32, kPhases = 512;
+    void init(int maxBlock) {
+        coef_.resize((size_t)(kPhases + 1) * kTaps);
+        auto i0 = [](double x) { double s = 1, t = 1; for (int k = 1; k < 30; k++) { t *= x / (2 * k) * x / (2 * k); s += t; } return s; };
+        const double beta = 8.0;
+        for (int p = 0; p <= kPhases; p++) {
+            double sum = 0, c[kTaps];
+            for (int k = 0; k < kTaps; k++) {
+                double x = k - (kTaps / 2 - 1) - (double)p / kPhases, u = x / (kTaps / 2);
+                double sinc = fabs(x) < 1e-9 ? 1 : sin(kPi * x) / (kPi * x);
+                sum += c[k] = sinc * (fabs(u) >= 1 ? 0 : i0(beta * sqrt(1 - u * u)) / i0(beta));
+            }
+            for (int k = 0; k < kTaps; k++) coef_[(size_t)p * kTaps + k] = (float)(c[k] / sum);
+        }
+        buf_.assign((size_t)(maxBlock * 2 + 4 * kTaps) * kCh, 0.f);
+        reset();
+    }
+    void reset() { std::fill(buf_.begin(), buf_.end(), 0.f); have_ = kTaps / 2 - 1; pos_ = 0; }
+    // input frames that must be appended before produce(n, ratio)
+    int needed(int n, double ratio) const { return std::max(0, (int)(pos_ + (n - 1) * ratio) + kTaps - have_); }
+    float* tail() { return &buf_[(size_t)have_ * kCh]; }     // write needed() frames here, then commit()
+    void commit(int frames) { have_ += frames; }
+    void produce(float* out, int n, double ratio) {
+        for (int i = 0; i < n; i++) {
+            double x = pos_ + i * ratio; int ip = (int)x;
+            double ph = (x - ip) * kPhases; int p = (int)ph; float f = (float)(ph - p);
+            const float *a = &coef_[(size_t)p * kTaps], *b = a + kTaps, *s = &buf_[(size_t)ip * kCh];
+            float acc[kCh] = {};
+            for (int k = 0; k < kTaps; k++, s += kCh) { float c = a[k] + f * (b[k] - a[k]); for (int ch = 0; ch < kCh; ch++) acc[ch] += c * s[ch]; }
+            memcpy(out + (size_t)i * kCh, acc, sizeof acc);
+        }
+        pos_ += n * ratio;
+        int drop = std::min((int)pos_, have_); pos_ -= drop; have_ -= drop;
+        memmove(buf_.data(), &buf_[(size_t)drop * kCh], sizeof(float) * kCh * have_);
+    }
+private:
+    std::vector<float> coef_, buf_; int have_ = 0; double pos_ = 0;
+};
+
+// Keeps the smallest buffer margin seen in each half second at a set point by nudging the resampling
+// ratio (at most 0.1 %, far below audible pitch change). Watching the minimum, not the average, makes
+// it independent of how the capture packets line up with the output period.
+class DriftControl {
+public:
+    static constexpr int kTarget = 640;   // one 10 ms packet (its timing can slip a whole packet) + 3.3 ms
+    void reset() { minM_ = INT32_MAX; n_ = 0; ratio_ = goal_ = 1.0; }
+    double ratio() const { return ratio_; }
+    void update(int marginFrames, int n) {
+        minM_ = std::min(minM_, marginFrames); n_ += n;
+        if (n_ >= 24000) { goal_ = 1.0 + std::max(-1e-3, std::min(1e-3, (minM_ - kTarget) * 4e-6)); minM_ = INT32_MAX; n_ = 0; }
+        ratio_ += (goal_ - ratio_) * 0.05;
+    }
+private:
+    int minM_ = INT32_MAX, n_ = 0; double ratio_ = 1.0, goal_ = 1.0;
+};
+
+// 5.1 -> 7.1 (FL FR C LFE BL BR SL SR): the surrounds are shared at equal power between the side and
+// the back pair, with the back pair 10 ms later so the two do not comb-filter into one phantom image.
+class SurroundExpander {
+public:
+    void init(int fs) { d_ = fs / 100; for (auto& b : back_) b.init(d_ + 1); }
+    void process(const float* in6, float* out8, int n) {
+        const float g = 0.70710678f;
+        for (int i = 0; i < n; i++, in6 += 6, out8 += 8) {
+            for (int c = 0; c < 4; c++) out8[c] = in6[c];
+            for (int c = 0; c < 2; c++) { back_[c].push(in6[4 + c]); out8[4 + c] = g * back_[c].tap(d_); out8[6 + c] = g * in6[4 + c]; }
+        }
+    }
+private:
+    Delay back_[2]; int d_ = 480;
+};
+
 // ----------------------------------------------------------------------------------------------
 // Room layout and speaker compensation, as AV receivers do it from speaker distances:
 //  * delay: nearer speakers are delayed so every speaker's sound reaches the seat together;
@@ -193,7 +306,7 @@ struct RoomLayout {
         }
     }
     void Clamp() {
-        auto cl = [](float v, float a, float b) { return std::isfinite(v) ? std::min(b, std::max(a, v)) : a; };
+        auto cl = [](float v, float a, float b) { return Finite(v) ? std::min(b, std::max(a, v)) : a; };
         w = cl(w, 2.f, 15.f); d = cl(d, 2.f, 15.f);
         lx = cl(lx, 0.f, w); ly = cl(ly, 0.f, d);
         for (int i = 0; i < 6; i++) { sx[i] = cl(sx[i], 0.f, w); sy[i] = cl(sy[i], 0.f, d); }
@@ -281,7 +394,12 @@ public:
         for (int i = 0; i < 6; i++) { tapL_[i] = (int)(tl[i] * fs_ / 1000); tapR_[i] = (int)(tr[i] * fs_ / 1000); tapG_[i] = tg[i]; }
         reflLp_.lowpass(fs_, 5000, 0.707);
         reflHp_.highpass(fs_, 150, 0.707);
-        env_ = 0; limG_ = 1; limGL_ = 1; compEnv_ = 0;
+        compEnv_ = 0;
+        // Fill mode is already late against the app's own fronts, so its look-ahead stays short.
+        const int la = fill_ ? fs_ / 750 : fs_ * 3 / 1000;
+        limMain_.init(fs_, la, 5, 120, kCeiling); limLfe_.init(fs_, la, 30, 300, kCeiling);
+        for (auto& d : limDl_) d.init(la);
+        for (auto& d : dryDl_) d.init(la);
         for (int i = 0; i < 6; i++) gCur_[i] = 0;
         bypassCur_ = 0;
         const int maxRoom = (int)(kRoomMaxDelayMs * fs_ / 1000.f) + 4;
@@ -312,7 +430,8 @@ public:
         }
     }
 
-    int latency() const { return N; }
+    int latency() const { return N + limMain_.delay(); }   // Full mode, input to output
+    int lookahead() const { return limMain_.delay(); }
     bool fill() const { return fill_; }
 
     void setParams(const float* p, bool force = false) {
@@ -370,7 +489,6 @@ public:
     void process(const float* in, float* out, int n) {
         const float smooth = 0.0015f;
         const float atkC = expf(-1.f / (0.003f * fs_)), relC = expf(-1.f / (0.25f * fs_));
-        const float limRel = 1.f - expf(-1.f / (0.12f * fs_));
         for (int i = 0; i < n; i++) {
             float L = in[2 * i], R = in[2 * i + 1];
             inL_[N - H + pos_] = L; inR_[N - H + pos_] = R;
@@ -381,7 +499,9 @@ public:
 
             // fronts
             if (fill_) { fl = fr = 0; }
-            else if (redirect_) { fl = frontSub_[0].process(frontHp_[0].process(fl)); fr = frontSub_[1].process(frontHp_[1].process(fr)); }
+            else if (redirect_) { fl = frontSub_[0].process(frontHp_[0].process(fl)); fr = frontSub_[1].process(frontHp_[1].process(fr));
+                // the bass shelf reaches above the crossover: shape both sides of it alike
+                if (prm_[P_BASS] > 0.01f) { fl = frontShelf_[0].process(fl); fr = frontShelf_[1].process(fr); } }
             else if (prm_[P_BASS] > 0.01f) { fl = frontShelf_[0].process(fl); fr = frontShelf_[1].process(fr); }
             // centre
             c = dialog_.process(c);
@@ -440,21 +560,18 @@ public:
                 pk = 0;
                 for (int ch = 0; ch < 6; ch++) { y[ch] *= g; pk = std::max(pk, fabsf(y[ch])); }
             }
-            // safety limiters (instant attack, 120 ms release, -0.5 dBFS ceiling):
-            // one linked across the five main channels, a separate one for the subwoofer so heavy
-            // bass never ducks dialogue.
-            const float ceil = 0.944f;
+            // safety limiters (look-ahead, -0.5 dBFS ceiling): one linked across the five main channels,
+            // a separate one for the subwoofer so heavy bass never ducks dialogue.
             float pkMain = 0;
             for (int ch = 0; ch < 6; ch++) if (ch != 3) pkMain = std::max(pkMain, fabsf(y[ch]));
-            float pkLfe = fabsf(y[3]);
-            float need = pkMain * limG_ > ceil ? ceil / pkMain : 1.f;
-            if (need < limG_) limG_ = need; else limG_ += (std::min(1.f, need) - limG_) * limRel;
-            float needL = pkLfe * limGL_ > ceil ? ceil / pkLfe : 1.f;
-            if (needL < limGL_) limGL_ = needL; else limGL_ += (std::min(1.f, needL) - limGL_) * limRel;
+            const float gm = limMain_.next(pkMain), gl = limLfe_.next(fabsf(y[3]));
+            const int ld = limMain_.delay();
+            for (int ch = 0; ch < 6; ch++) { limDl_[ch].push(y[ch]); y[ch] = limDl_[ch].tap(ld); }
+            for (int ch = 0; ch < 2; ch++) { dryDl_[ch].push(dryC[ch]); dryC[ch] = dryDl_[ch].tap(ld); }
             bypassCur_ += ((bypass_ ? 1.f : 0.f) - bypassCur_) * 0.002f;
             float wet = 1.f - bypassCur_, dry = bypassCur_;
             for (int ch = 0; ch < 6; ch++) {
-                float v = y[ch] * (ch == 3 ? limGL_ : limG_) * wet;
+                float v = y[ch] * (ch == 3 ? gl : gm) * wet;
                 if (!fill_ && ch < 2) v += dry * dryC[ch] * masterLin_;
                 v = std::max(-1.f, std::min(1.f, v));
                 out[6 * i + ch] = v;
@@ -462,7 +579,7 @@ public:
         }
     }
 
-    float limiterGain() const { return std::min(limG_, limGL_); }
+    float limiterGain() const { return std::min(limMain_.gain(), limLfe_.gain()); }
 
 private:
     void frame() {
@@ -575,7 +692,10 @@ private:
     Delay roomDl_[6], roomDry_[2];
     int rdCur_[6] = {}, rdNext_[6] = {};
     float rxf_[6] = {1, 1, 1, 1, 1, 1}, rg_[6] = {1, 1, 1, 1, 1, 1}, rgT_[6] = {1, 1, 1, 1, 1, 1}, xfStep_ = 0.002f;
-    float night_ = 0, compThr_ = -12, compRatio_ = 1, compMakeup_ = 0, compEnv_ = 0, env_ = 0, limG_ = 1, limGL_ = 1, bypassCur_ = 0;
+    float night_ = 0, compThr_ = -12, compRatio_ = 1, compMakeup_ = 0, compEnv_ = 0, bypassCur_ = 0;
+    static constexpr float kCeiling = 0.944f;
+    PeakLimiter limMain_, limLfe_;
+    Delay limDl_[6], dryDl_[2];
 };
 
 // Pink noise (Paul Kellet's economy filter) for the speaker test.

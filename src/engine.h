@@ -6,11 +6,18 @@
 #include <memory>
 #include <map>
 #include <functional>
+#include <wrl/client.h>
+#include <mmdeviceapi.h>
+#include <endpointvolume.h>
 
 // Modes
 enum { MODE_OFF = 0, MODE_AUTO = 1, MODE_ALWAYS = 2 };
 // Per-app rules
 enum { RULE_DEFAULT = 0, RULE_ON = 1, RULE_OFF = 2 };
+
+// A preset the user saved from the Sound page.
+struct UserPreset { std::string id, name; float v[dsp::P_COUNT]; };
+constexpr size_t kMaxUserPresets = 24;
 
 struct Settings {
     int mode = MODE_AUTO;
@@ -19,7 +26,10 @@ struct Settings {
     std::map<std::string, int> rules;       // identity exe (lower-case) -> rule
     std::wstring targetId, sinkId;          // empty = automatic
     std::wstring targetMatch, sinkMatch;    // command-line name overrides (testing)
+    bool force71 = false;                   // command line --out71 (testing the 7.1 path)
+    bool sinkTest = false;                  // --dev: sink may equal target and is always followed
     bool hotkey = true;
+    std::vector<UserPreset> userPresets;
     dsp::RoomLayout room;                   // speaker + seat positions for distance compensation
     Settings() { dsp::DefaultParams(params); }
 };
@@ -38,16 +48,22 @@ public:
     // Commands (any thread)
     void SetMode(int m);
     int  Mode();
-    void ApplyPreset(const std::string& id);
+    bool ApplyPreset(const std::string& id);
+    bool SavePreset(const std::string& name);       // current values -> own preset (same name = overwrite)
+    bool DeletePreset(const std::string& id);
     void SetParam(int id, float v);
-    void SetRule(const std::string& key, int rule);
+    bool SetRule(const std::string& key, int rule);
     void SetBypass(bool b);
     void SpeakerTest(int ch);
+    void SetVolume(float v);                        // the Windows volume that is audible now (user action only)
+    void SetMute(bool m);
     void SetTarget(const std::wstring& id);
     void SetSink(const std::wstring& id);
     void SetRoom(const dsp::RoomLayout& r);
     void ResetRoom();
     Settings GetSettings();
+    void SetViewers(int n);                         // connected dashboards; the meters run only for them
+    int  Viewers() const { return viewers_; }
     int  UpmixingCount();
     std::string PresetName();
 
@@ -64,6 +80,7 @@ private:
     void RenderMain();
     void MonitorMain();
     void Scan(bool devicesToo);
+    void FollowSinkVolume(IMMDeviceEnumerator* en);
     void StopWorker(const std::shared_ptr<Worker>& w);
     void EnsureRender(bool want);
     void EnsureMonitor(bool want);
@@ -84,6 +101,7 @@ private:
     std::mutex wm_;
     std::vector<std::shared_ptr<Worker>> workers_;
     std::map<DWORD, ULONGLONG> failedPids_;
+    bool retiring_ = false;               // control thread: a worker is fading out
 
     // apps (for UI)
     std::map<std::string, std::shared_ptr<AppView>> apps_;
@@ -94,6 +112,12 @@ private:
     std::wstring renderDevId_;
     std::atomic<int> paramVer_{1}, roomVer_{1};
     std::atomic<bool> bypass_{false};
+    std::atomic<int> viewers_{0}, outCh_{0};
+    // Windows volume of the silent output, applied to Full mode while that output is the default
+    std::atomic<float> sinkGain_{1.f}, winVol_{-1.f};       // linear gain; Windows slider 0..1, -1 = unknown
+    std::atomic<bool> winMute_{false}, volFollow_{false};
+    std::atomic<float> volReq_{-1.f}; std::atomic<int> muteReq_{-1};           // from the dashboard
+    std::wstring volDevId_; Microsoft::WRL::ComPtr<IAudioEndpointVolume> vol_;   // control thread only
     std::atomic<int> testCh_{-1};
     std::atomic<ULONGLONG> testUntil_{0};
 

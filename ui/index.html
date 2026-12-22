@@ -52,6 +52,7 @@
       </div>
     </header>
 
+    <div class="warn offline" id="offline" role="alert" hidden></div>
     <div class="warnings" id="warnings" role="status"></div>
 
     <section class="overview" aria-label="Overview">
@@ -105,6 +106,11 @@
           <h2>Presets</h2>
           <div class="head-actions">
             <span class="badge subtle" id="editedBadge" hidden>Edited</span>
+            <form class="save-preset" id="saveForm">
+              <input class="search" id="presetName" maxlength="40" placeholder="Name your own preset" aria-label="Name for your own preset" autocomplete="off">
+              <button class="btn" type="submit">Save</button>
+            </form>
+            <button class="btn" id="deletePreset" hidden>Delete preset</button>
             <button class="btn" id="resetPreset">Reset to preset</button>
           </div>
         </div>
@@ -208,6 +214,7 @@
         <section class="card">
           <div class="card-head"><h2>Engine</h2></div>
           <div class="kv"><span>Output stream</span><span id="enRender">–</span></div>
+          <div class="kv"><span>Output format</span><span id="enOut">–</span></div>
           <div class="kv"><span>Speaker monitor</span><span id="enMonitor">–</span></div>
           <div class="kv"><span>Rear delay, Fill mode</span><span class="num" id="enLatFill">–</span></div>
           <div class="kv"><span>Picture-to-sound delay, Full mode</span><span class="num" id="enLatFull">–</span></div>

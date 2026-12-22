@@ -33,8 +33,9 @@ async function api(op, params = {}) {
   try {
     const body = new URLSearchParams({ op, ...params });
     const r = await fetch(`/api/cmd?t=${encodeURIComponent(token)}`, { method: 'POST', headers: { 'Content-Type': 'application/x-www-form-urlencoded' }, body });
-    if (!r.ok) toast('Command failed');
-  } catch { toast('BetterAudioForWindows is not responding'); }
+    if (!r.ok) { const d = await r.json().catch(() => ({})); toast(d.error || 'Command failed'); }
+    return r.ok;
+  } catch { toast('BetterAudioForWindows is not responding'); return false; }
 }
 let toastTimer = 0;
 function toast(msg) {
@@ -109,6 +110,7 @@ $$('#modeSeg button').forEach(b => b.addEventListener('click', () => { api('mode
   ['pointerup', 'pointercancel', 'lostpointercapture', 'blur'].forEach(ev => b.addEventListener(ev, () => set(false)));
   b.addEventListener('keydown', e => { if (e.key === ' ' || e.key === 'Enter') { set(true); e.preventDefault(); } });
   b.addEventListener('keyup', e => { if (e.key === ' ' || e.key === 'Enter') set(false); });
+  document.addEventListener('visibilitychange', () => { if (document.hidden) set(false); });
 })();
 
 // ---------------------------------------------------------------------------------------------
@@ -514,16 +516,33 @@ function fmtParam(p, v) {
   if (p.unit === '%') return `${Math.round(v)} %`;
   return `${Math.round(v)} ${p.unit}`;
 }
+const allPresets = () => [...meta.presets, ...((state && state.userPresets) || [])];
+const currentPreset = () => state && allPresets().find(p => p.id === state.preset);
+let presetSig = '';
 function buildPresets() {
+  const list = allPresets(), sig = JSON.stringify(list.map(p => [p.id, p.name]));
+  if (sig === presetSig) return; presetSig = sig;
   const box = $('#presets'); box.textContent = '';
-  meta.presets.forEach(p => {
+  list.forEach(p => {
     const b = el('button', 'preset'); b.setAttribute('role', 'radio'); b.dataset.id = p.id; b.setAttribute('aria-checked', 'false');
-    b.append(el('div', 'p-name', p.name), el('div', 'p-basis', p.basis), el('div', 'p-desc', p.desc));
+    b.append(el('div', 'p-name', p.name), el('div', 'p-basis', p.basis || 'Your own preset'));
+    if (p.desc) b.append(el('div', 'p-desc', p.desc));
     b.addEventListener('click', () => { api('preset', { id: p.id }); toast(`Preset: ${p.name}`); });
     box.appendChild(b);
   });
-  $('#resetPreset').addEventListener('click', () => { if (state) api('preset', { id: state.preset }); });
 }
+$('#resetPreset').addEventListener('click', () => { if (state) api('preset', { id: state.preset }); });
+$('#deletePreset').addEventListener('click', async () => {
+  const p = currentPreset(); if (!p || p.basis) return;
+  if (!confirm(`Delete your preset "${p.name}"?`)) return;
+  if (await api('deletePreset', { id: p.id })) toast(`Deleted: ${p.name}`);
+});
+$('#saveForm').addEventListener('submit', async e => {
+  e.preventDefault();
+  const i = $('#presetName'), name = i.value.trim() || (currentPreset() && !currentPreset().basis ? currentPreset().name : '');
+  if (!name) { i.focus(); toast('Type a name first'); return; }
+  if (await api('savePreset', { name })) { i.value = ''; i.blur(); toast(`Saved: ${name}`); }
+});
 function buildParams() {
   const box = $('#paramGroups'); box.textContent = '';
   const byId = {}; meta.params.forEach((p, i) => { byId[p.id] = { ...p, index: i }; });
@@ -550,7 +569,7 @@ function buildParams() {
         });
         input.addEventListener('pointerdown', () => { dragging = id; });
         input.addEventListener('pointerup', () => { setTimeout(() => { if (dragging === id) dragging = null; }, 400); });
-        input.addEventListener('dblclick', () => { input.value = p.def; input.dispatchEvent(new Event('input')); });
+        input.addEventListener('dblclick', () => { const cp = currentPreset(); input.value = cp ? cp.v[p.index] : p.def; input.dispatchEvent(new Event('input')); });
         row.appendChild(input);
       }
       row.appendChild(el('div', 'param-help', p.help + (FULL_ONLY.has(id) && !p.help.includes('Full mode') ? ' (Full mode)' : '')));
@@ -631,7 +650,8 @@ function renderApps() {
 function renderState() {
   if (!state || !meta) return;
   $$('#modeSeg button').forEach(b => b.setAttribute('aria-checked', String(+b.dataset.mode === state.mode)));
-  const pr = meta.presets.find(p => p.id === state.preset);
+  buildPresets();
+  const pr = currentPreset();
   $('#ovMode').textContent = MODES[state.mode];
   $('#ovPreset').textContent = (pr ? pr.name : 'Custom') + (state.edited ? '*' : '');
   $('#ovApps').textContent = state.apps.filter(a => a.upmixing).length;
@@ -644,6 +664,9 @@ function renderState() {
 
   $$('#presets .preset').forEach(b => b.setAttribute('aria-checked', String(b.dataset.id === state.preset)));
   $('#editedBadge').hidden = !state.edited;
+  const own = !!pr && !pr.basis;
+  $('#deletePreset').hidden = !own;
+  $('#presetName').placeholder = own ? `Update "${pr.name}"` : 'Name your own preset';
   meta.params.forEach((p, i) => {
     const pe = paramEls[p.id]; if (!pe) return;
     const v = state.params[i];
@@ -670,6 +693,7 @@ function renderState() {
   $('#sinkName').textContent = state.sink ? state.sink.name : 'a silent output (e.g. Steam Streaming Speakers)';
   const e = state.engine;
   $('#enRender').textContent = e.render ? 'Running' : 'Idle (nothing to upmix)';
+  $('#enOut').textContent = e.outCh === 8 ? '7.1 (surrounds shared by side and back)' : e.outCh === 6 ? '5.1' : '–';
   $('#enMonitor').textContent = e.monitor ? 'Running' : 'Stopped';
   $('#enLatFill').textContent = e.render && e.latFill ? `${Math.round(e.latFill)} ms` : '–';
   $('#enLatFull').textContent = e.render && e.latFull ? `${Math.round(e.latFull)} ms` : '–';
@@ -700,10 +724,26 @@ function onMeters(m) {
   $('#enLim').textContent = m.lim < -0.05 ? `${m.lim.toFixed(1)} dB` : 'idle';
   history.push({ t: now, v: [Math.max(m.rms[0], m.rms[1]), m.rms[2], m.rms[3], Math.max(m.rms[4], m.rms[5])] });
 }
+let offTimer = 0, offMsg = '';
+function setOnline(ok, msg) {
+  $('#conn').classList.toggle('ok', ok);
+  if (ok) { clearTimeout(offTimer); offTimer = 0; $('#offline').hidden = true; return; }
+  offMsg = msg;
+  if (!$('#offline').hidden) $('#offline').textContent = msg;
+  if (offTimer) return;                    // retries must not restart the wait
+  offTimer = setTimeout(() => {
+    $('#offline').textContent = offMsg; $('#offline').hidden = false; metersMsg = null;
+    for (const k of ['rms', 'ours', 'hold']) disp[k].fill(-120);
+  }, 1500);
+}
 function connect() {
   const es = new EventSource(`/events?t=${encodeURIComponent(token)}`);
-  es.onopen = () => $('#conn').classList.add('ok');
-  es.onerror = () => $('#conn').classList.remove('ok');
+  es.onopen = () => setOnline(true);
+  es.onerror = () => {
+    // CLOSED = refused: the app was restarted and this window belongs to the earlier run
+    if (es.readyState === EventSource.CLOSED) setOnline(false, 'BetterAudioForWindows was restarted. Close this window and open the dashboard again from the tray icon.');
+    else setOnline(false, 'BetterAudioForWindows is not running. Start it again, then open the dashboard from its tray icon.');
+  };
   es.addEventListener('m', e => onMeters(JSON.parse(e.data)));
   es.addEventListener('s', e => { const d = JSON.parse(e.data); state = d.state; appInfo = d.app; renderApp(); renderState(); });
 }

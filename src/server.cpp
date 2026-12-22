@@ -33,7 +33,7 @@ static bool SendAll(SOCKET s, const std::string& d) {
 
 static void Reply(SOCKET s, int code, const char* status, const char* type, const std::string& body) {
     std::string h = "HTTP/1.1 " + std::to_string(code) + " " + status + "\r\nContent-Type: " + type + "\r\nContent-Length: " + std::to_string(body.size()) +
-                    "\r\nCache-Control: no-store\r\nX-Content-Type-Options: nosniff\r\nReferrer-Policy: no-referrer\r\nConnection: close\r\n\r\n";
+                    "\r\nCache-Control: no-store\r\nX-Content-Type-Options: nosniff\r\nReferrer-Policy: no-referrer\r\nX-Frame-Options: DENY\r\nConnection: close\r\n\r\n";
     SendAll(s, h + body);
 }
 
@@ -91,6 +91,7 @@ void HttpServer::PushMain() {
     while (!stop_) {
         Sleep(50);
         std::vector<SOCKET> socks; { std::lock_guard<std::mutex> lk(sm_); socks = sse_; }
+        eng_->SetViewers((int)socks.size());
         if (socks.empty()) { lastVer = -1; continue; }
         std::string msg = "event: m\ndata: " + eng_->MetersJson() + "\n\n";
         ULONGLONG now = GetTickCount64();
@@ -113,11 +114,15 @@ std::string HttpServer::Command(const std::map<std::string, std::string>& q) {
     std::string op = get("op");
     if (onCommand && onCommand(q)) return "";
     if (op == "mode") eng_->SetMode(atoi(get("v").c_str()));
-    else if (op == "preset") eng_->ApplyPreset(get("id"));
+    else if (op == "preset") { if (!eng_->ApplyPreset(get("id"))) return "unknown preset"; }
+    else if (op == "savePreset") { if (!eng_->SavePreset(get("name"))) return "That name is empty, too long or used by a built-in preset (at most 24 own presets)"; }
+    else if (op == "deletePreset") { if (!eng_->DeletePreset(get("id"))) return "unknown preset"; }
     else if (op == "param") eng_->SetParam(atoi(get("id").c_str()), (float)atof(get("v").c_str()));
-    else if (op == "rule") eng_->SetRule(Lower(get("key")), atoi(get("v").c_str()));
+    else if (op == "rule") { if (!eng_->SetRule(Lower(get("key")), atoi(get("v").c_str()))) return "bad rule"; }
     else if (op == "bypass") eng_->SetBypass(get("v") == "1");
     else if (op == "test") eng_->SpeakerTest(atoi(get("ch").c_str()));
+    else if (op == "volume") eng_->SetVolume((float)atof(get("v").c_str()));
+    else if (op == "mute") eng_->SetMute(get("v") == "1");
     else if (op == "target") eng_->SetTarget(U2W(get("id")));
     else if (op == "sink") eng_->SetSink(U2W(get("id")));
     else if (op == "room") { dsp::RoomLayout r; if (!r.FromCsv(get("v"))) return "bad room layout"; eng_->SetRoom(r); }

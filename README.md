@@ -16,7 +16,7 @@ BetterAudioForWindows is that missing piece. It turns the stereo of any app into
 
 So **YouTube plays in 5.1** on your PC, and so do Crunchyroll, Netflix in the browser and Spotify, with no extension and no special videos (see [YouTube in 5.1](#youtube-in-51)). It switches on per app, automatically or with a hotkey, and its dashboard shows live what every speaker is playing.
 
-The goal is the best sound a multichannel speaker setup can give on Windows, on a par with consoles and TVs. It handles 5.1 today; 7.1 is next on the [roadmap](#roadmap).
+The goal is the best sound a multichannel speaker setup can give on Windows, on a par with consoles and TVs. It handles 5.1 today, with first, still untested, support for 7.1 setups.
 
 It runs entirely in user mode. **No drivers, services or audio effects are installed, and no device setting is changed.** Your Realtek and Windows drivers are untouched; quit the app and everything is exactly as it was.
 
@@ -26,7 +26,7 @@ It runs entirely in user mode. **No drivers, services or audio effects are insta
 
 ## Quick start
 
-1. Run `dist\BetterAudioForWindows.exe`. A speaker icon appears in the notification area and the dashboard opens.
+1. Download the portable zip from the [releases page](https://github.com/brucegrapes/betteraudioforwindows/releases), extract it to a folder of your own (not *Program Files*) and run `BetterAudioForWindows.exe`. Nothing is installed. The exe is not code-signed, so Windows SmartScreen may warn about an unknown publisher. A speaker icon appears in the notification area and the dashboard opens.
 2. Play a video in Edge, Firefox or the Crunchyroll app. In **Auto** mode media apps are upmixed as soon as they make sound.
 3. Press **Ctrl + Alt + U** at any time to turn upmixing off and on again.
 
@@ -64,6 +64,8 @@ Windows has no supported way for one app to silence another app's sound without 
 | Timing | Added channels arrive **about 50–70 ms** after the fronts. That is fine for ambience and deep bass, but a late copy of a voice sounds like an echo, so Fill never adds one. | All six channels are in step. Picture-to-sound delay grows by **about 65–80 ms**, inside the usual lip-sync tolerance when sound is late. |
 | Setup | None. | Windows **Settings > System > Sound > Volume mixer**: set the app's output to *Speakers (Steam Streaming Speakers)*. The **Apps** page has a button for this. |
 
+**Volume in Full mode:** if the silent output is your Windows default, the volume keys and the taskbar slider control Full mode sound (mute too). If you routed only single apps to it, use the volume of your 5.1 speakers. The app's own volume always works.
+
 **Important for Full mode:** an app routed to the silent output is silent while BetterAudioForWindows is closed. To undo the routing, set the app back to **Default** in the volume mixer.
 
 ## Presets
@@ -79,7 +81,7 @@ The presets are modelled on published descriptions of well-known home-cinema mod
 | **Dialogue** | Dialogue-enhancement modes | Strong centre focus with a presence lift; quieter rears and subwoofer; light compression. Good for anime and talk videos. |
 | **Night** | Late-night modes | Heavy compression, clear centre, low subwoofer. |
 
-Every value can be adjusted on the **Sound** page. Double-click a slider to reset it, or use **Reset to preset**. Hold **Hold to compare** to hear the original stereo for A/B checks.
+Every value can be adjusted on the **Sound** page. Double-click a slider to return it to the preset, or use **Reset to preset** for all of them. To keep your own sound, type a name and choose **Save**: up to 24 own presets appear next to the built-in ones and in the tray menu. Hold **Hold to compare** to hear the original stereo for A/B checks.
 
 A note on the sources: Pro Logic II's modes and controls, Sony DCS, the THX 80 Hz crossover, Dolby's 120 Hz LFE band and the Harman bass-shelf range are all documented (see [Sources](#sources)). The 7 kHz rear roll-off and 10 ms rear delay are values commonly described for matrix decoders; I could not confirm them in a primary source.
 
@@ -140,7 +142,7 @@ BetterAudioForWindows is the new name of SurroundSwitch. To upgrade:
 
 - It uses only documented Windows audio APIs: per-app *process loopback* capture (read-only), one ordinary shared-mode output stream, and endpoint loopback for the meters.
 - It never changes the default device, speaker configuration, sample rate, enhancements, effects chain (APOs) or driver settings.
-- A safety limiter sits on every output: 0.5 dB below full scale for the five main channels and separately for the subwoofer.
+- A safety limiter sits on every output: 0.5 dB below full scale for the five main channels and separately for the subwoofer. It looks 3 ms ahead (1.3 ms in Fill mode), so loud bass is turned down smoothly instead of being distorted.
 - The dashboard server listens on 127.0.0.1 only. It needs a random per-run token and refuses requests from other hosts or websites.
 - Files are written only next to the exe, in `dist\data\`: `settings.ini`, `log.txt` (rotated at 512 KB), `dashboard-url.txt` and `dashboard-profile\` (the dashboard window's own Edge profile).
 - The registry is touched only if you turn on **Start with Windows**, which writes `HKCU\Software\Microsoft\Windows\CurrentVersion\Run\BetterAudioForWindows`.
@@ -158,24 +160,30 @@ Checked so far:
   - latency and centre alignment
   - natural bass: front + subwoofer sum flat within 1 dB from 35 to 250 Hz with small fronts, in phase at the crossover; polarity inversion; time alignment exact to the sample; rumble removed below the low limit; the Fill-mode subwoofer not held back by the analysis delay
   - room compensation: no change for the standard layout, delays aligned to the farthest speaker at 343 m/s, exact delay and level on the upmix and compare paths, click-free delay changes, settings round trip and rejection of malformed layouts
-- **End-to-end on silent Steam virtual devices** (no sound on the real speakers): capture → upmix → output on both routes; 48,000 frames/s in and out; no underruns or resyncs once running. The output queue adapts in the first second, with at most 4 brief dropouts. DSP load is about 4–5 % of real time.
-- **Dashboard**: all five pages, live meters and spectrum, preset changes and saved settings. Room page: dragging and keyboard nudging of speakers and seat, room size, compensation on/off, reset, the layout saved and reloaded after a restart, and out-of-range values clamped by the engine. The new subwoofer controls reach the engine and are clamped, and a 0.1.x settings file gets its bass settings reset exactly once. The API refuses a wrong token, a foreign `Host` header and cross-site POSTs.
+  - limiter: 0.002 % distortion on 40 Hz bass driven 5 dB into the subwoofer limit, no overshoot on sudden bursts
+  - Bass Boost smooth through the crossover (within 0.2 dB of the intended shelf)
+  - clock drift: five simulated minutes at ±300 ppm without running empty or full, and transparent to a 1 kHz tone
+  - 7.1: fronts, centre and subwoofer untouched, surround power unchanged across four speakers
+- **End-to-end on silent Steam virtual devices** (no sound on the real speakers): capture → upmix → output on both routes; 48,000 frames/s in and out; no underruns or resyncs once running. The output queue adapts in the first second, with at most 4 brief dropouts. DSP load is about 3 % of real time. An app and its child process playing together are captured once, not twice. A 7.1 stream opens and plays on a virtual device. In Full mode the Windows volume and mute of the silent output are followed to within 0.1 dB.
+- **Dashboard**: own presets saved, updated, deleted and kept over a restart; clear messages when the app is closed or restarted; all five pages, live meters and spectrum, preset changes and saved settings. Room page: dragging and keyboard nudging of speakers and seat, room size, compensation on/off, reset, the layout saved and reloaded after a restart, and out-of-range values clamped by the engine. The new subwoofer controls reach the engine and are clamped, and a 0.1.x settings file gets its bass settings reset exactly once. The API refuses a wrong token, a foreign `Host` header and cross-site POSTs.
 
 Not yet verified:
-- Listening on the real Realtek 5.1 speakers.
+- How it sounds on real 5.1 speakers. Version 0.2.0 ran on a Realtek 5.1 output with Edge without dropouts, but there has been no listening test yet.
+- 7.1 on real hardware.
+- Real 5.1 content in Full mode through a silent output that has 5.1 channels itself. All six channels should pass through. *Steam Streaming Speakers* set to stereo folds such content to stereo first.
+- Hours-long Full mode sessions with a real sound card (clock drift was tested in simulation).
 - Real YouTube and Crunchyroll streams. If Crunchyroll is not picked up in Auto mode, set its rule to **On** on the Apps page.
 
 ## Roadmap
 
-- **7.1 speaker setups**: side and rear surrounds, with the upmix spreading ambience across all four.
-- **Drift-free Full mode**: a resampler between the silent output and the sound card, so long sessions never skip.
+- **7.1 on real hardware**: verify and tune the side and back surrounds, and place them separately on the Room page.
 - Tuning from listening tests on real speakers.
 
 Ideas and bug reports are welcome in the issues.
 
 ## Known limitations
 
-- **Clock drift:** in Full mode the silent output and the Realtek card run on different clocks. With no resampler yet, a small skip ("resync") can happen occasionally in long sessions. The count is on the Setup page.
+- **7.1 is experimental.** On an output set to 7.1, side and back speakers share the rear channels (back pair 10 ms later). The Room page and meters treat each pair as one rear speaker.
 - **Fill-mode delay**, as described above.
 - Apps using exclusive-mode WASAPI or ASIO bypass the Windows mixer and cannot be captured.
 - Needs Windows 10 build 20348 or later (Windows 11 recommended). Developed and tested on a Windows 11 Insider build (26320), where audio APIs can change.
@@ -183,7 +191,7 @@ Ideas and bug reports are welcome in the issues.
 ## Command line
 
 ```
-BetterAudioForWindows.exe [--no-dashboard] [--target <name part>] [--sink <name part>] [--port <n>] [--dev]
+BetterAudioForWindows.exe [--no-dashboard] [--target <name part>] [--sink <name part>] [--port <n>] [--out71] [--dev]
 ```
 
 | Option | Meaning |
@@ -192,6 +200,7 @@ BetterAudioForWindows.exe [--no-dashboard] [--target <name part>] [--sink <name 
 | `--target` | Output to upmix onto, matched by part of its name. Default: the default device if it has 6+ channels, else the first 6+ channel output. |
 | `--sink` | Silent output for Full mode. Default: *Steam Streaming Speakers*. |
 | `--port` | Dashboard port (default 47811, then the next free one). |
+| `--out71` | Testing only: always open a 7.1 output stream. |
 | `--dev` | Test copy that can run next to the installed one: its own instance lock, no tray icon, no hotkey. Settings and log go to the `data` folder next to that exe. Combine with `--no-dashboard` and `--target`/`--sink` pointing at silent outputs. |
 
 ## Building
@@ -200,8 +209,9 @@ Needs Visual Studio 2019 or newer with **Desktop development with C++** and Wind
 
 ```
 .\build.cmd         rem dist\BetterAudioForWindows.exe + dist\ui
+.\package.cmd       rem build\release\BetterAudioForWindows-<version>-portable.zip from dist
 .\build_test.cmd    rem offline DSP checks
-.\build_spike.cmd   rem build\spike.exe diagnostics tool
+.\build_spike.cmd   rem build\spike.exe and build\tone.exe diagnostics tools
 ```
 
 Some cmd setups do not run scripts from the current folder by bare name, so keep the `.\`.
@@ -213,17 +223,19 @@ Some cmd setups do not run scripts from the current folder by bare name, so keep
 
 Use the silent Steam devices with it to avoid sound on the speakers.
 
+`build\tone.exe "Steam Streaming Microphone" 6 10 0.1,0.1,0.2,0.1,0.05,0.05` plays a tone with one level per channel for end-to-end tests. It only accepts the silent Steam devices.
+
 ### Project layout
 
 | Path | Contents |
 |---|---|
-| `src/dsp.h` | Header-only DSP: STFT upmixer, crossover/LFE, EQ, reflections, room compensation (`RoomLayout`, `ComputeRoom`), compressor, limiters, presets and parameter table. |
+| `src/dsp.h` | Header-only DSP: STFT upmixer, crossover/LFE, EQ, reflections, room compensation (`RoomLayout`, `ComputeRoom`), compressor, look-ahead limiters, drift resampler, 7.1 expander, presets and parameter table. |
 | `src/engine.*` | Device and session scanning, per-app capture threads, render and monitor threads, JSON state. |
 | `src/server.*` | Localhost HTTP + Server-Sent Events server for the dashboard. |
 | `src/main.cpp` | Tray icon, menu, hotkey, settings file, autostart, dashboard window. |
 | `src/util.h` | Strings, JSON helpers, paths, log. |
 | `ui/` | Dashboard (plain HTML/CSS/JS, no external resources). |
-| `tests/` | `dsp_test.cpp` (offline checks) and `spike.cpp` (diagnostics). |
+| `tests/` | `dsp_test.cpp` (offline checks), `spike.cpp` and `tone.cpp` (diagnostics). |
 | `tools/vsenv.cmd` | Locates the MSVC environment. |
 | `src/app.rc` | Exe icon and version information. |
 | `assets/` | Logo (`logo.png`), square logo mark and `app.ico` (made from the logo). |

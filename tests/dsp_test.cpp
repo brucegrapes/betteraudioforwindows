@@ -25,7 +25,7 @@ static Result Run(bool fill, const char* preset, std::function<void(int, float&,
         u.process(in.data(), out.data(), n);
         for (int i = 0; i < n; i++) for (int c = 0; c < 6; c++) {
             float v = out[6 * i + c];
-            if (!std::isfinite(v)) r.nan = true;
+            if (!Finite(v)) r.nan = true;
             r.peak = std::max(r.peak, fabsf(v));
             if (t + i >= skip) acc[c] += (double)v * v;
         }
@@ -303,12 +303,92 @@ int main() {
             u.process(in.data(), out.data(), 4096);
             int at = -1; float best = 0;
             for (int i = 0; i < 4096; i++) if (fabsf(out[6 * i + 3]) > best) { best = fabsf(out[6 * i + 3]); at = i; }
-            return std::make_pair(at - 100, u.latency());
+            return std::make_pair(at - 100 - u.lookahead(), u.latency() - u.lookahead());
         };
         auto fi = lfePeak(true), fu = lfePeak(false);
         printf("Subwoofer impulse peak after the input: Fill %d samples, Full %d samples (STFT delay %d)\n", fi.first, fu.first, fu.second);
         Check(abs(fi.first - (fu.first - fu.second)) <= 2, "Fill mode: the subwoofer is not held back by the STFT delay");
     }
+
+    // ------------------------------------------------------------------------------------------
+    // Limiter, bass boost, drift correction, 7.1
+    // ------------------------------------------------------------------------------------------
+    {   // hot 40 Hz bass, 5 dB into the subwoofer limiter, must stay a clean sine
+        Upmixer u; u.init(48000, 1024, false);
+        float p[P_COUNT]; bassParams(p, true); u.setParams(p, true);
+        const int n = 96000; std::vector<float> in(2 * n), out(6 * n);
+        for (int i = 0; i < n; i++) in[2 * i] = in[2 * i + 1] = 0.9f * (float)sin(tw * 40 * i);
+        u.process(in.data(), out.data(), n);
+        double fund = 0, harm = 0; float pk = 0;
+        for (int h = 1; h <= 9; h++) {
+            double re = 0, im = 0;
+            for (int i = n / 2; i < n; i++) { re += out[6 * i + 3] * cos(tw * 40 * h * i); im += out[6 * i + 3] * sin(tw * 40 * h * i); }
+            (h == 1 ? fund : harm) += re * re + im * im;
+        }
+        for (int i = 0; i < n; i++) pk = std::max(pk, fabsf(out[6 * i + 3]));
+        double thd = 100 * sqrt(harm / fund);
+        printf("Limited 40 Hz bass: distortion %.3f %%, peak %.3f\n", thd, pk);
+        Check(thd < 0.5 && pk <= 0.9445f, "loud bass is limited without distortion or overshoot");
+    }
+    {   // look-ahead: a sudden full-scale burst never exceeds the ceiling
+        PeakLimiter l; l.init(48000, 144, 5, 120, 0.944f); Delay d; d.init(200); float worst = 0; std::uniform_real_distribution<float> ud(-3.f, 3.f);
+        for (int i = 0; i < 200000; i++) { float x = (i / 3000) % 2 ? ud(rng) : 0.1f * ud(rng); d.push(x); worst = std::max(worst, fabsf(d.tap(l.delay()) * l.next(fabsf(x)))); }
+        printf("Limiter worst peak on +9.5 dB bursts: %.4f\n", worst);
+        Check(worst <= 0.9445f, "limiter never overshoots");
+    }
+    {   // Bass Boost: fronts + subwoofer add up to the shelf itself, no step at the crossover
+        float worst = 0;
+        for (float f : {40.f, 80.f, 105.f, 120.f, 150.f, 200.f, 300.f}) {
+            Upmixer u; u.init(48000, 1024, false); float p[P_COUNT]; bassParams(p, true);
+            p[P_XOVER] = 120; p[P_BASS] = 6; p[P_BASSF] = 105; u.setParams(p, true);
+            Biquad ref; ref.lowshelf(48000, 105, 6);
+            const int n = 48000; std::vector<float> in(2 * n), out(6 * n); double s = 0, r = 0;
+            for (int i = 0; i < n; i++) in[2 * i] = in[2 * i + 1] = 0.05f * (float)sin(tw * f * i);
+            u.process(in.data(), out.data(), n);
+            for (int i = 0; i < n; i++) { double y = 2 * ref.process(in[2 * i]), v = out[6 * i] + out[6 * i + 1] + out[6 * i + 3]; if (i >= n / 2) { s += v * v; r += y * y; } }
+            worst = std::max(worst, (float)fabs(10 * log10(s / r)));
+        }
+        printf("Bass Boost: worst deviation from the +6 dB shelf %.2f dB\n", worst);
+        Check(worst < 1.f, "bass boost is smooth through the crossover");
+    }
+    for (double ppm : {300.0, -300.0}) {   // 5 minutes with a capture clock that runs fast / slow
+        DriftResampler rs; rs.init(9600); DriftControl dc; dc.reset();
+        double fifo = 1200, arrive = 0; int minF = 1 << 30, maxF = 0; double err = 0, sig = 0; long rd = 0;
+        std::vector<float> out(480 * 6); double w = 2 * kPi * 1000 / 48000, cc = 0, ss = 0, yy = 0; int m = 0;
+        for (int b = 0; b < 30000; b++) {
+            arrive += 480 * (1 + ppm * 1e-6); if (arrive >= 480) { int k = (int)(arrive / 480) * 480; fifo += k; arrive -= k; }
+            int need = rs.needed(480, dc.ratio()); float* t = rs.tail();
+            for (int i = 0; i < need; i++, rd++) for (int c = 0; c < 6; c++) t[6 * i + c] = 0.5f * (float)sin(w * rd);
+            fifo -= need; rs.commit(need); rs.produce(out.data(), 480, dc.ratio()); dc.update((int)fifo, 480);
+            if (b > 1000) { minF = std::min(minF, (int)fifo); maxF = std::max(maxF, (int)fifo); }
+            if (b == 29000) { // residual after removing the best-fit sine of the block
+                double wr = w * dc.ratio(), a11 = 0, a12 = 0, a22 = 0;
+                for (int i = 0; i < 480; i++) { double c = cos(wr * i), s = sin(wr * i), y = out[6 * i]; a11 += c * c; a12 += c * s; a22 += s * s; cc += y * c; ss += y * s; yy += y * y; m++; }
+                double det = a11 * a22 - a12 * a12, A = (cc * a22 - ss * a12) / det, B = (ss * a11 - cc * a12) / det;
+                for (int i = 0; i < 480; i++) { double e = out[6 * i] - A * cos(wr * i) - B * sin(wr * i); err += e * e; } sig = yy;
+            }
+        }
+        double snr = 10 * log10(sig / (err + 1e-30));
+        printf("Drift %+.0f ppm, 5 min: buffer margin %d..%d frames, ratio %.6f, tone purity %.0f dB\n", ppm, minF, maxF, dc.ratio(), snr);
+        Check(minF > 100 && maxF < 1500, "clock drift is absorbed: no underrun, no overrun");
+        Check(snr > 80, "drift correction is transparent");
+    }
+    {
+        DriftResampler rs; rs.init(960); std::vector<float> o(6 * 480); bool exact = true; long rd = 0, wr = 0;
+        auto sig = [](long i) { return i < 0 ? 0.f : (float)((i * 7919) % 2001 - 1000) / 1000.f; };
+        for (int b = 0; b < 20; b++) { int need = rs.needed(480, 1.0); for (int i = 0; i < need; i++, rd++) for (int c = 0; c < 6; c++) rs.tail()[6 * i + c] = sig(rd);
+            rs.commit(need); rs.produce(o.data(), 480, 1.0); for (int i = 0; i < 480; i++, wr++) exact &= fabsf(o[6 * i] - sig(wr)) < 1e-5f; }
+        Check(exact, "without drift the resampler passes audio through unchanged");
+    }
+    {
+        SurroundExpander x; x.init(48000); std::vector<float> a(6 * 48000), b(8 * 48000); double e6 = 0, e8 = 0;
+        for (auto& v : a) v = nd(rng);
+        x.process(a.data(), b.data(), 48000);
+        for (int i = 480; i < 48000; i++) { for (int c = 4; c < 6; c++) e6 += a[6 * i + c] * a[6 * i + c]; for (int c = 4; c < 8; c++) e8 += b[8 * i + c] * b[8 * i + c]; }
+        bool same = true; for (int i = 0; i < 48000; i++) for (int c = 0; c < 4; c++) same &= a[6 * i + c] == b[8 * i + c];
+        Check(same && fabs(10 * log10(e8 / e6)) < 0.1, "7.1: fronts, centre and sub untouched, surround power unchanged across four speakers");
+    }
+    { float nan; uint32_t q = 0x7fc00000u; memcpy(&nan, &q, 4); Check(!Finite(nan) && ClampParam(P_XOVER, nan) == 80.f, "a NaN setting falls back to its default"); }
 
     printf("\n%s (%d failure%s)\n", failures ? "SOME CHECKS FAILED" : "ALL CHECKS PASSED", failures, failures == 1 ? "" : "s");
     return failures ? 1 : 0;

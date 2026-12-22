@@ -4,7 +4,7 @@
 #include <shellapi.h>
 #include <commctrl.h>
 
-static const wchar_t* kVersion = L"0.2.0-beta";
+static const wchar_t* kVersion = L"0.3.0-beta";
 static const wchar_t* kAppName = L"BetterAudioForWindows";
 static const wchar_t* kWndClass = L"BetterAudioForWindowsTrayWnd";
 static const wchar_t* kDevWndClass = L"BetterAudioForWindowsDevWnd";
@@ -31,7 +31,7 @@ static Settings LoadSettings() {
     Settings s;
     FILE* f = _wfopen(g_settingsPath.c_str(), L"r");
     if (!f) return s;
-    char line[1024];
+    char line[2048];
     bool seen[dsp::P_COUNT] = {}, haveVersion = false;
     while (fgets(line, sizeof line, f)) {
         std::string l = line; while (!l.empty() && (l.back() == '\n' || l.back() == '\r')) l.pop_back();
@@ -45,6 +45,14 @@ static Settings LoadSettings() {
         else if (k == "hotkey") s.hotkey = v != "0";
         else if (k == "room") s.room.FromCsv(v);   // malformed text keeps the standard layout
         else if (k == "version") haveVersion = true;
+        else if (k == "userpreset") {       // id|name|value,value,... in parameter order
+            size_t a = v.find('|'), b = a == std::string::npos ? a : v.find('|', a + 1);
+            if (b == std::string::npos || a == 0 || b == a + 1 || s.userPresets.size() >= kMaxUserPresets) continue;
+            UserPreset u; u.id = v.substr(0, a); u.name = v.substr(a + 1, b - a - 1); dsp::DefaultParams(u.v);
+            const char* p = v.c_str() + b + 1;
+            for (int i = 0; i < dsp::P_COUNT && *p; i++) { char* e; float x = strtof(p, &e); if (e == p) break; u.v[i] = dsp::ClampParam(i, x); p = *e == ',' ? e + 1 : e; }
+            s.userPresets.push_back(u);
+        }
         else if (k.rfind("p.", 0) == 0) { for (int i = 0; i < dsp::P_COUNT; i++) if (k.substr(2) == dsp::kParams[i].id) { s.params[i] = dsp::ClampParam(i, (float)atof(v.c_str())); seen[i] = true; } }
         else if (k.rfind("rule.", 0) == 0) { int r = atoi(v.c_str()); if (r == RULE_ON || r == RULE_OFF) s.rules[Lower(k.substr(5))] = r; }
     }
@@ -71,8 +79,14 @@ static void SaveSettings() {
             W2U(kVersion).c_str(), s.mode, g_lastOnMode, s.preset.c_str(), W2U(s.targetId).c_str(), W2U(s.sinkId).c_str(), s.hotkey ? 1 : 0);
     fprintf(f, "# room = width,depth,compensation,seatX,seatY, then x,y for FL FR C LFE RL RR (metres)\nroom=%s\n", s.room.ToCsv().c_str());
     for (int i = 0; i < dsp::P_COUNT; i++) fprintf(f, "p.%s=%g\n", dsp::kParams[i].id, s.params[i]);
+    for (auto& u : s.userPresets) {
+        fprintf(f, "userpreset=%s|%s|", u.id.c_str(), u.name.c_str());
+        for (int i = 0; i < dsp::P_COUNT; i++) fprintf(f, "%s%g", i ? "," : "", u.v[i]);
+        fputc('\n', f);
+    }
     for (auto& r : s.rules) fprintf(f, "rule.%s=%d\n", r.first.c_str(), r.second);
-    fclose(f);
+    bool ok = !ferror(f);
+    if (fclose(f) != 0 || !ok) { Log("app: could not write settings (disk full?), keeping the old file"); return; }
     MoveFileExW(tmp.c_str(), g_settingsPath.c_str(), MOVEFILE_REPLACE_EXISTING);
 }
 
@@ -129,7 +143,7 @@ static std::string AppJson() {
 // Logo colours: the blue-to-purple of the BetterAudioForWindows logo, darker on a light taskbar so
 // the glyph keeps >= 3:1 contrast. Upmix on = full colour; off = dimmed grey.
 static HICON MakeIcon(bool on) {
-    const int S = GetSystemMetrics(SM_CXSMICON) > 16 ? 32 : 16, SS = 4;
+    const int S = std::max(16, GetSystemMetrics(SM_CXSMICON)), SS = 4;   // exact size: no blurry rescaling at 125/150 %
     DWORD light = 0, sz = sizeof light;
     RegGetValueW(HKEY_CURRENT_USER, L"Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize", L"SystemUsesLightTheme", RRF_RT_REG_DWORD, nullptr, &light, &sz);
     const float c0[3] = {light ? 0.f : 43.f, light ? 110.f : 176.f, light ? 200.f : 255.f};    // blue (left)
@@ -180,7 +194,19 @@ static void UpdateTray(bool add = false) {
     std::wstring tip = std::wstring(kAppName) + L" - " + kModes[mode] + L" \u00b7 " + U2W(g_engine.PresetName());
     if (mode != MODE_OFF) tip += L" \u00b7 " + std::to_wstring(n) + (n == 1 ? L" app upmixing" : L" apps upmixing");
     wcsncpy_s(nid.szTip, tip.c_str(), _TRUNCATE);
+    static std::wstring shownTip; static HICON shownIcon;
+    if (!add && tip == shownTip && nid.hIcon == shownIcon) return;
+    shownTip = tip; shownIcon = nid.hIcon;
     Shell_NotifyIconW(add ? NIM_ADD : NIM_MODIFY, &nid);
+}
+
+// Taskbar theme changed: redraw the glyph in the matching colours.
+static void RefreshIcons() {
+    HICON on = g_iconOn, off = g_iconOff;
+    g_iconOn = MakeIcon(true); g_iconOff = MakeIcon(false);
+    UpdateTray();
+    if (on) DestroyIcon(on);
+    if (off) DestroyIcon(off);
 }
 
 static void Balloon(const std::wstring& title, const std::wstring& text) {
@@ -196,13 +222,25 @@ static void Balloon(const std::wstring& title, const std::wstring& text) {
 static BOOL CALLBACK FindDash(HWND h, LPARAM lp) {
     wchar_t cls[64], title[128];
     GetClassNameW(h, cls, 64); GetWindowTextW(h, title, 128);
-    if (!wcscmp(cls, L"Chrome_WidgetWin_1") && !wcsncmp(title, kAppName, wcslen(kAppName)) && IsWindowVisible(h)) { *(HWND*)lp = h; return FALSE; }
-    return TRUE;
+    // the app window's title is exactly the page title; browser tabs have more text after it
+    if (wcscmp(cls, L"Chrome_WidgetWin_1") || wcscmp(title, kAppName) || !IsWindowVisible(h)) return TRUE;
+    DWORD pid = 0; GetWindowThreadProcessId(h, &pid);
+    wchar_t exe[MAX_PATH] = {}; DWORD n = MAX_PATH;
+    HANDLE p = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid);
+    if (p) { QueryFullProcessImageNameW(p, 0, exe, &n); CloseHandle(p); }
+    std::wstring e = LowerW(exe);
+    if (e.size() < 10 || e.compare(e.size() - 10, 10, L"msedge.exe") != 0) return TRUE;
+    *(HWND*)lp = h; return FALSE;
 }
 
 static void OpenDashboard() {
+    static ULONGLONG lastOpen = 0;
+    ULONGLONG now = GetTickCount64();
     HWND found = nullptr; EnumWindows(FindDash, (LPARAM)&found);
-    if (found) { if (IsIconic(found)) ShowWindow(found, SW_RESTORE); SetForegroundWindow(found); return; }
+    if (found && (g_engine.Viewers() > 0 || now - lastOpen < 5000)) { if (IsIconic(found)) ShowWindow(found, SW_RESTORE); SetForegroundWindow(found); return; }
+    // left over from an earlier run: its access token is no longer valid, so replace it
+    if (found) PostMessageW(found, WM_CLOSE, 0, 0);
+    lastOpen = now;
     std::wstring url = U2W(g_server.Url());
     wchar_t edge[MAX_PATH] = {}; DWORD sz = sizeof edge;
     bool haveEdge = RegGetValueW(HKEY_LOCAL_MACHINE, L"SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\App Paths\\msedge.exe", nullptr, RRF_RT_REG_SZ, nullptr, edge, &sz) == ERROR_SUCCESS
@@ -218,7 +256,7 @@ static void OpenDashboard() {
 // ------------------------------------------------------------------------------------------------
 // window procedure
 // ------------------------------------------------------------------------------------------------
-enum { ID_OPEN = 100, ID_MODE0 = 110, ID_MODE1, ID_MODE2, ID_BYPASS = 120, ID_AUTOSTART = 130, ID_EXIT = 140, ID_PRESET0 = 200 };
+enum { ID_OPEN = 100, ID_MODE0 = 110, ID_MODE1, ID_MODE2, ID_BYPASS = 120, ID_AUTOSTART = 130, ID_EXIT = 140, ID_PRESET0 = 200, ID_USERPRESET0 = 300 };
 
 static void SetModeUi(int m) {
     if (m != MODE_OFF) g_lastOnMode = m;
@@ -235,7 +273,13 @@ static void ShowMenu() {
     AppendMenuW(m, MF_STRING | (s.mode == MODE_OFF ? MF_CHECKED : 0), ID_MODE0, L"Upmix off");
     AppendMenuW(m, MF_STRING | (s.mode == MODE_AUTO ? MF_CHECKED : 0), ID_MODE1, L"Auto (media apps)");
     AppendMenuW(m, MF_STRING | (s.mode == MODE_ALWAYS ? MF_CHECKED : 0), ID_MODE2, L"Always (every app)");
+    const std::string cur = s.preset;
     for (int i = 0; i < dsp::kPresetCount; i++) AppendMenuW(pm, MF_STRING | (s.preset == dsp::kPresets[i].id ? MF_CHECKED : 0), ID_PRESET0 + i, U2W(dsp::kPresets[i].name).c_str());
+    if (!s.userPresets.empty()) AppendMenuW(pm, MF_SEPARATOR, 0, nullptr);
+    for (size_t i = 0; i < s.userPresets.size(); i++) {
+        std::wstring label; for (wchar_t c : U2W(s.userPresets[i].name)) { label += c; if (c == L'&') label += c; }
+        AppendMenuW(pm, MF_STRING | (cur == s.userPresets[i].id ? MF_CHECKED : 0), ID_USERPRESET0 + (UINT)i, label.c_str());
+    }
     AppendMenuW(m, MF_POPUP, (UINT_PTR)pm, L"Preset");
     AppendMenuW(m, MF_SEPARATOR, 0, nullptr);
     AppendMenuW(m, MF_STRING | (AutostartEnabled() ? MF_CHECKED : 0), ID_AUTOSTART, L"Start with Windows");
@@ -248,6 +292,7 @@ static void ShowMenu() {
     if (cmd == ID_OPEN) OpenDashboard();
     else if (cmd >= ID_MODE0 && cmd <= ID_MODE2) SetModeUi(cmd - ID_MODE0);
     else if (cmd >= ID_PRESET0 && cmd < ID_PRESET0 + dsp::kPresetCount) { g_engine.ApplyPreset(dsp::kPresets[cmd - ID_PRESET0].id); UpdateTray(); }
+    else if (cmd >= ID_USERPRESET0 && cmd < ID_USERPRESET0 + (int)s.userPresets.size()) { g_engine.ApplyPreset(s.userPresets[cmd - ID_USERPRESET0].id); UpdateTray(); }
     else if (cmd == ID_AUTOSTART) SetAutostart(!AutostartEnabled());
     else if (cmd == ID_EXIT) DestroyWindow(g_hwnd);
 }
@@ -270,6 +315,13 @@ static LRESULT CALLBACK WndProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
     case WM_TIMER:
         UpdateTray();
         if (g_dirty.exchange(false)) SaveSettings();
+        return 0;
+    case WM_SETTINGCHANGE:
+        if (lp && !wcscmp((const wchar_t*)lp, L"ImmersiveColorSet")) { RefreshIcons(); g_engine.stateVersion++; }
+        break;
+    case WM_DPICHANGED: case WM_DISPLAYCHANGE: RefreshIcons(); break;
+    case WM_ENDSESSION:      // sign-out or shutdown: Windows ends the process without WM_DESTROY
+        if (wp) { SaveSettings(); Log("app: Windows session ending"); }
         return 0;
     case WM_DESTROY:
         KillTimer(h, 1);
@@ -305,19 +357,20 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, LPWSTR, int) {
     CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
 
     bool openDash = true; int port = 47811;
-    std::wstring targetMatch, sinkMatch;
+    std::wstring targetMatch, sinkMatch; bool out71 = false;
     for (int i = 1; i < argc; i++) {
         std::wstring a = argv[i];
         if (a == L"--no-dashboard") openDash = false;
         else if (a == L"--target" && i + 1 < argc) targetMatch = argv[++i];
         else if (a == L"--sink" && i + 1 < argc) sinkMatch = argv[++i];
+        else if (a == L"--out71") out71 = true;
         else if (a == L"--port" && i + 1 < argc) port = _wtoi(argv[++i]);
     }
     LocalFree(argv);
 
     g_settingsPath = DataDir() + L"\\settings.ini";
     Settings s = LoadSettings();
-    s.targetMatch = targetMatch; s.sinkMatch = sinkMatch;
+    s.targetMatch = targetMatch; s.sinkMatch = sinkMatch; s.force71 = out71; s.sinkTest = g_dev;
     if (s.mode != MODE_OFF) g_lastOnMode = s.mode;
     Log("app: starting %s", W2U(kVersion).c_str());
 

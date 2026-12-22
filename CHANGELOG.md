@@ -4,8 +4,36 @@ All notable changes to BetterAudioForWindows (called SurroundSwitch up to 0.1.1)
 
 ## [Unreleased]
 
+## [0.3.0-beta] - 2026-12-22
+
 ### Added
+- Own presets: save the current sound under a name on the Sound page, update it, delete it, or pick it from the tray menu (up to 24, stored in `settings.ini`).
+- Drift correction: each app's audio is resampled by a tiny amount (at most 0.1 %) so the clocks of the silent output and the sound card stay in step. Long Full mode sessions should no longer skip.
+- Experimental 7.1 output on devices set to 7.1: side and back speakers share the surround channels, the back pair 10 ms later. Not yet tested on real hardware.
+- The dashboard says when the app is not running or was restarted, instead of freezing.
+- Output format on the Setup page; `--out71` for testing; `tests/tone.cpp`, a tone player for silent devices.
+- Portable zip on the GitHub releases page, made by `package.cmd`.
 - MIT license (`LICENSE`), also shown in the exe's file properties.
+
+### Changed
+- **Cleaner loud bass.** The limiters now look ahead (3 ms, 1.3 ms in Fill mode) and hold through a full bass cycle. The old one bent the waveform: 1.5 % distortion on loud 40 Hz bass, now 0.002 %. Delay grows by the same 1.3 to 3 ms.
+- Less work in the background: an idle upmixer is skipped, and the meters run only while the dashboard is open.
+- Double-clicking a slider returns it to the current preset's value, not the global default.
+- Side-surround 5.1 setups are opened with their own channel layout.
+- Sharper tray icon at 125 % and 150 % scaling; it follows a light/dark change at once.
+
+### Fixed
+- **The Windows volume and mute had no effect in Full mode** when the silent output was the Windows default: the volume keys changed an output nobody hears. Full mode now follows that volume and mute, with every preset and with upmixing off.
+- The dashboard no longer warns that apps on the silent output "are not upmixed" when that output is the default.
+- Bass Boost raised only the subwoofer when *Small front speakers* was on, leaving a step at the crossover. The shelf now covers both sides.
+- Apps whose main process and child process both play sound were captured twice, doubling the child's sound.
+- Real 5.1 in Full mode lost its centre, subwoofer and rears when the silent output has 5.1 channels itself (stereo silent outputs are not affected).
+- Turning upmixing off for an app cut the sound abruptly; it now fades.
+- *Hold to compare* could stay on if the dashboard closed while the button was held.
+- The tray icon could bring up a dead dashboard window from an earlier run.
+- Invalid samples from an app could silence the filters until a restart; they are now dropped.
+- Settings are saved when Windows shuts down, and a full disk no longer replaces them with a cut-off file.
+- The dashboard API refuses unknown presets and malformed app rules.
 
 ## [0.2.0-beta] - 2026-12-22
 
