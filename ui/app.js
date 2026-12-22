@@ -14,7 +14,7 @@ const GROUPS = [
   { id: 'bass', title: 'Subwoofer & bass', params: ['lfe', 'xover', 'bass', 'bassf', 'punch', 'redirect'] },
   { id: 'output', title: 'Output', params: ['master', 'front', 'night'] },
 ];
-const FULL_ONLY = new Set(['front', 'sdelay', 'redirect']);
+const FULL_ONLY = new Set(['front', 'center', 'focus', 'dialog', 'wrap', 'sdelay', 'redirect']);
 const OFF_AT_MIN = new Set(['center', 'surround', 'lfe']);
 
 let meta = null, state = null, appInfo = null, metersMsg = null;

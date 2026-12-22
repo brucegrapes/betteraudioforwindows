@@ -4,7 +4,7 @@
 #include <shellapi.h>
 #include <commctrl.h>
 
-static const wchar_t* kVersion = L"0.1.0-beta";
+static const wchar_t* kVersion = L"0.1.1-beta";
 static const wchar_t* kWndClass = L"SurroundSwitchTrayWnd";
 static const UINT WM_TRAY = WM_APP + 1, WM_SHOWDASH = WM_APP + 10;
 static const UINT kTrayId = 1, kHotkeyId = 1;

@@ -3,6 +3,10 @@ rem Builds dist\SurroundSwitch.exe and copies the dashboard into dist\ui.
 rem Needs Visual Studio 2019+ with the C++ tools and Windows SDK 10.0.20348 or newer.
 setlocal
 cd /d "%~dp0"
+tasklist /fi "imagename eq SurroundSwitch.exe" 2>nul | find /i "SurroundSwitch.exe" >nul && (
+  echo SurroundSwitch is running. Quit it from the tray icon ^(Exit^), then build again.
+  exit /b 1
+)
 call tools\vsenv.cmd || exit /b 1
 if not exist build mkdir build
 if not exist dist mkdir dist

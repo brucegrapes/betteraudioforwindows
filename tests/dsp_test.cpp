@@ -3,6 +3,7 @@
 #include <cstdio>
 #include <random>
 #include <functional>
+#include <memory>
 
 using namespace dsp;
 static const char* kCh[6] = {"FL", "FR", "C", "LFE", "RL", "RR"};
@@ -79,6 +80,34 @@ int main() {
 
     Result g = Run(true, "hall", diffuse); Print("Fill/Hall    diffuse noise", g);
     Check(g.rms[4] > -40, "fill mode produces rear ambience");
+
+    // Echo guards. Everything Fill mode adds arrives 50-70 ms after the app's own fronts, so it
+    // must carry no voice; and room reflections must never be built from dialogue.
+    for (const char* pid : {"cinema", "hall", "music", "dialogue", "bass", "night"}) {
+        Result v = Run(true, pid, centre);
+        char nm[64]; snprintf(nm, sizeof nm, "Fill/%-8s centred 1 kHz", pid); Print(nm, v);
+        Check(v.rms[2] < -150, "fill: no centre output (a late copy of a voice echoes)");
+        Check(v.rms[4] < -60 && v.rms[5] < -60, "fill: centred voice stays out of the rears (>46 dB down)");
+    }
+    {
+        float hp[P_COUNT]; memcpy(hp, FindPreset("hall")->v, sizeof hp); hp[P_WRAP] = 0;
+        Result hv = Run(false, "hall", centre, 3, hp); Print("Full/Hall    centred 1 kHz, no wrap", hv);
+        Check(hv.rms[4] < hv.rms[2] - 30, "hall reflections carry no dialogue (rears >30 dB below centre)");
+    }
+    auto mixGen = [&](unsigned seed, bool voice) {
+        auto r = std::make_shared<std::mt19937>(seed);
+        auto nd2 = std::make_shared<std::normal_distribution<float>>(0.f, 0.05f);
+        return std::function<void(int, float&, float&)>([=](int i, float& l, float& rr) {
+            float v = voice ? 0.3f * (float)sin(tw * 1000 * i) : 0.f;
+            l = v + (*nd2)(*r); rr = v + (*nd2)(*r);
+        });
+    };
+    for (bool fillMode : {true, false}) {
+        Result mv = Run(fillMode, "cinema", mixGen(11, true)), mn = Run(fillMode, "cinema", mixGen(11, false));
+        Print(fillMode ? "Fill/Cinema  voice + ambience" : "Full/Cinema  voice + ambience", mv);
+        Print(fillMode ? "Fill/Cinema  ambience only" : "Full/Cinema  ambience only", mn);
+        Check(mv.rms[4] < mn.rms[4] + 1.0 && mv.rms[5] < mn.rms[5] + 1.0, "a voice mixed with wide ambience adds <1 dB to the rears");
+    }
 
     Result h = Run(false, "bass", loud); Print("Full/Bass    near-clipping input", h);
     Check(h.peak <= 1.0f && !h.nan, "limiter keeps output within full scale, no NaN");

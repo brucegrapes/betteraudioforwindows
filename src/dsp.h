@@ -157,8 +157,9 @@ inline float DbToLin(float db) { return powf(10.f, db / 20.f); }
 
 // ----------------------------------------------------------------------------------------------
 // Upmixer: stereo in -> FL FR C LFE RL RR out (interleaved 6ch).
-// fill = true: the original stereo is still playing on the fronts, so FL/FR are left silent and
-// only the centre, LFE and rears are produced (centre trimmed by 9 dB).
+// fill = true: the original stereo is still playing on the fronts and everything added arrives
+// late, so only voice-free ambience (rears) and deep bass (LFE, <= 80 Hz) are produced; FL/FR and
+// the centre stay silent.
 // ----------------------------------------------------------------------------------------------
 class Upmixer {
 public:
@@ -208,7 +209,8 @@ public:
         double fs = fs_;
         float xo = prm_[P_XOVER];
         lfeHp_.highpass(fs, 18, 0.70710678);
-        lfeLp_.lowpass(fs, xo);
+        // Fill mode: the sub arrives late too, so keep it below voice fundamentals (~85 Hz and up).
+        lfeLp_.lowpass(fs, fill_ ? std::min(xo, 80.f) : xo);
         lfeShelf_.lowshelf(fs, prm_[P_BASSF], prm_[P_BASS]);
         lfePunch_.peak(fs, 55, 1.1, prm_[P_PUNCH]);
         for (int i = 0; i < 2; i++) { frontShelf_[i].lowshelf(fs, prm_[P_BASSF], prm_[P_BASS]); frontHp_[i].highpass(fs, xo); rearHp_[i].highpass(fs, xo); rearLp_[i].lowpass(fs, prm_[P_SHICUT] * 1000.0, 0.70710678); }
@@ -223,15 +225,16 @@ public:
         remC_ = std::min(1.f, centerLin_);
         remS_ = std::min(1.f, surrLin_) * 0.7f;
         gamma_ = 0.5f + 2.5f * prm_[P_FOCUS] / 100.f;
-        wrap_ = prm_[P_WRAP] / 100.f;
+        wrap_ = fill_ ? 0.f : prm_[P_WRAP] / 100.f;   // wrap copies voices too: Full mode only
         matrix_ = prm_[P_MATRIX] / 100.f;
         space_ = prm_[P_SPACE] / 100.f;
         sdelay_ = fill_ ? 0 : (int)(prm_[P_SDELAY] * fs_ / 1000.f);
         float master = DbToLin(prm_[P_MASTER]);
         gTgt_[0] = gTgt_[1] = fill_ ? 0.f : DbToLin(prm_[P_FRONT]) * master;
-        // Fill mode: the centre arrives ~40 ms after the app's own fronts, so keep it 9 dB down
-        // (inside the precedence-effect window) to lift dialogue without audible doubling.
-        gTgt_[2] = centerLin_ * (fill_ ? 0.35f : 1.f) * master;
+        // Fill mode: everything added arrives 50-70 ms after the app's own fronts. A late copy of a
+        // voice is heard as an echo at any useful level, so Fill adds no centre at all; voices stay
+        // in the fronts and only delay-tolerant ambience (rears) and deep bass (sub) are added.
+        gTgt_[2] = fill_ ? 0.f : centerLin_ * master;
         gTgt_[3] = DbToLin(ldb) * master;
         gTgt_[4] = gTgt_[5] = surrLin_ * master;
         night_ = prm_[P_NIGHT] / 100.f;
@@ -263,8 +266,9 @@ public:
             // centre
             c = dialog_.process(c);
             if (redirect_) c = centerHp_.process(c);
-            // rears + room reflections
-            float rs = reflHp_.process(reflLp_.process(0.5f * (oL + oR)));
+            // rears + room reflections. The reflections are fed from the difference of the rear
+            // (ambience) signals, which holds no centred content, so dialogue never gets echoes.
+            float rs = reflHp_.process(reflLp_.process(0.5f * (sl - sr)));
             refl_.push(rs);
             if (space_ > 0.001f) {
                 float al = 0, ar = 0;
@@ -360,11 +364,19 @@ private:
             float amb = sqrtf(std::max(0.f, 1.f - coh) * bal) * rampA_[k];
             cpx M((XL.real() + XR.real()) * r2, (XL.imag() + XR.imag()) * r2);
             float gF = sqrtf(std::max(0.f, 1.f - wC * remC_ - wS * remS_));
-            float gS = std::min(1.f, amb * (1.f - wrap_) + wrap_ + sqrtf(wS));
             float gC = sqrtf(wC);
+            // Ambience estimate with the common (centre/voice) part removed. With L = V + A_L and
+            // R = V + A_R, the Wiener estimate of V is kc * (L + R), kc = P_V / (2 P_V + P_A), where
+            // P_V = Re S_LR and P_V + P_A = (S_LL + S_RR) / 2. A voice sharing a bin with wide music
+            // therefore stays out of the rears even when the ambience mask is partly open.
+            double pv = std::max(0.0, re);
+            float kc = (float)(pv / (pv + 0.5 * (LL + RR) + 1e-30));
+            cpx S = XL + XR;
+            cpx XLa = XL - S * kc, XRa = XR - S * kc;
+            float gA = std::min(1.f, amb * (1.f - wrap_) + sqrtf(wS));
             spec_[0][k] = XL * gF; spec_[1][k] = XR * gF;
             spec_[2][k] = M * gC;
-            spec_[3][k] = XL * gS; spec_[4][k] = XR * gS;
+            spec_[3][k] = XLa * gA + XL * wrap_; spec_[4][k] = XRa * gA + XR * wrap_;
         }
         const float scale = 1.f / (2.f * N);
         synth(spec_[0], spec_[1], 0, 1, scale);

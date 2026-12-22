@@ -520,7 +520,7 @@ void Engine::Scan(bool devicesToo) {
             bool eligible = EligibleFor(ap.key, s_.mode, s_.rules);
             if (!ap.active && ap.pids.empty()) ap.status = "Not playing";
             else if (ap.failed) ap.status = "Capture failed";
-            else if (ap.upmixing) ap.status = ap.onSink ? "Upmixing (Full)" : "Upmixing (Fill)";
+            else if (ap.upmixing) ap.status = ap.onSink ? "Upmixing (Full)" : "Fill: rears + sub";
             else if (ap.onSink) ap.status = s_.mode == MODE_OFF ? "Passthrough (upmix off)" : (ap.content == CONTENT_MULTI ? "Passthrough (multichannel)" : "Passthrough");
             else if (!ap.active) ap.status = "Paused";
             else if (ap.content == CONTENT_MULTI) ap.status = "Native multichannel - left as is";

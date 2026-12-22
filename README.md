@@ -32,9 +32,9 @@ Windows has no supported way for one app to silence another app's sound without 
 
 | | **Fill** (default, nothing to set up) | **Full** (best quality) |
 |---|---|---|
-| How | The app keeps playing its own front left/right; SurroundSwitch adds centre, subwoofer and rears. | You route the app to a silent output (*Steam Streaming Speakers*). SurroundSwitch plays all six channels. |
-| Centre | Kept 9 dB down (it arrives late, see below). | Full centre extraction; fronts are reduced by the same amount. |
-| Timing | Added channels arrive **about 50–70 ms** after the fronts. That is fine for ambience, but voices in the centre can sound slightly doubled. | All six channels are in step. Picture-to-sound delay grows by **about 65–80 ms**, inside the usual lip-sync tolerance when sound is late. |
+| How | The app keeps playing its own front left/right; SurroundSwitch adds room ambience to the rears and deep bass to the subwoofer. | You route the app to a silent output (*Steam Streaming Speakers*). SurroundSwitch plays all six channels. |
+| Centre | Not used. Voices stay in the fronts. | Full centre extraction; the fronts give up what moves to the centre. |
+| Timing | Added channels arrive **about 50–70 ms** after the fronts. That is fine for ambience and deep bass, but a late copy of a voice sounds like an echo, so Fill never adds one. | All six channels are in step. Picture-to-sound delay grows by **about 65–80 ms**, inside the usual lip-sync tolerance when sound is late. |
 | Setup | None. | Windows **Settings > System > Sound > Volume mixer**: set the app's output to *Speakers (Steam Streaming Speakers)*. The **Apps** page has a button for this. |
 
 **Important for Full mode:** an app routed to the silent output is silent while SurroundSwitch is closed. To undo the routing, set the app back to **Default** in the volume mixer.
@@ -83,7 +83,12 @@ Ctrl+Tab cycles the pages. The UI follows the Windows light/dark setting and acc
 ## Test status
 
 Checked so far:
-- **Offline DSP checks** (`build_test.cmd`): centre/left/diffuse/anti-phase/bass steering, Fill mode leaving the fronts alone, clip safety of every preset at full scale, latency and centre alignment. All pass.
+- **Offline DSP checks** (`build_test.cmd`), all passing:
+  - centre/left/diffuse/anti-phase/bass steering
+  - Fill mode leaving the fronts alone
+  - echo guards: in Fill mode no centre and no voice in the rears for every preset; no dialogue in the hall reflections; a voice mixed with ambience adds under 1 dB to the rears
+  - clip safety of every preset at full scale
+  - latency and centre alignment
 - **End-to-end on silent Steam virtual devices** (no sound on the real speakers): capture → upmix → output on both routes; 48,000 frames/s in and out; no underruns or resyncs once running. The output queue adapts in the first second, with at most 4 brief dropouts. DSP load is about 4–5 % of real time.
 - **Dashboard**: all four pages, live meters and spectrum, preset changes and saved settings. The API refuses a wrong token, a foreign `Host` header and cross-site POSTs.
 
