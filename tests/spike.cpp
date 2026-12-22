@@ -1,4 +1,4 @@
-// Feasibility spike for SurroundSwitch.
+// Feasibility spike for BetterAudioForWindows.
 //   spike tone <deviceNameSubstr> <seconds>          play L=440Hz / R=660Hz on a device
 //   spike sessions <deviceNameSubstr>                 list audio sessions + per-channel meters (read-only)
 //   spike capture <pid> <channels> <seconds> [muteDevSubstr]

@@ -20,6 +20,7 @@ struct Settings {
     std::wstring targetId, sinkId;          // empty = automatic
     std::wstring targetMatch, sinkMatch;    // command-line name overrides (testing)
     bool hotkey = true;
+    dsp::RoomLayout room;                   // speaker + seat positions for distance compensation
     Settings() { dsp::DefaultParams(params); }
 };
 
@@ -44,6 +45,8 @@ public:
     void SpeakerTest(int ch);
     void SetTarget(const std::wstring& id);
     void SetSink(const std::wstring& id);
+    void SetRoom(const dsp::RoomLayout& r);
+    void ResetRoom();
     Settings GetSettings();
     int  UpmixingCount();
     std::string PresetName();
@@ -89,7 +92,7 @@ private:
     std::thread render_;
     std::atomic<bool> renderRun_{false}, renderFailed_{false};
     std::wstring renderDevId_;
-    std::atomic<int> paramVer_{1};
+    std::atomic<int> paramVer_{1}, roomVer_{1};
     std::atomic<bool> bypass_{false};
     std::atomic<int> testCh_{-1};
     std::atomic<ULONGLONG> testUntil_{0};

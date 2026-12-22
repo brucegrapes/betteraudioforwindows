@@ -1,11 +1,16 @@
-// SurroundSwitch (beta) - tray app: stereo -> 5.1 upmix per app, with a live dashboard.
+// BetterAudioForWindows (beta) - tray app: stereo -> 5.1 upmix per app, with a live dashboard.
 #include "server.h"
 #include <objbase.h>
 #include <shellapi.h>
 #include <commctrl.h>
 
-static const wchar_t* kVersion = L"0.1.1-beta";
-static const wchar_t* kWndClass = L"SurroundSwitchTrayWnd";
+static const wchar_t* kVersion = L"0.2.0-beta";
+static const wchar_t* kAppName = L"BetterAudioForWindows";
+static const wchar_t* kWndClass = L"BetterAudioForWindowsTrayWnd";
+static const wchar_t* kDevWndClass = L"BetterAudioForWindowsDevWnd";
+// earlier name of this app (0.1.x); its autostart entry is moved over and a running copy is detected
+static const wchar_t* kOldName = L"SurroundSwitch";
+static bool g_dev = false;   // --dev: side-by-side test instance (own lock, no tray icon, no hotkey)
 static const UINT WM_TRAY = WM_APP + 1, WM_SHOWDASH = WM_APP + 10;
 static const UINT kTrayId = 1, kHotkeyId = 1;
 
@@ -27,6 +32,7 @@ static Settings LoadSettings() {
     FILE* f = _wfopen(g_settingsPath.c_str(), L"r");
     if (!f) return s;
     char line[1024];
+    bool seen[dsp::P_COUNT] = {}, haveVersion = false;
     while (fgets(line, sizeof line, f)) {
         std::string l = line; while (!l.empty() && (l.back() == '\n' || l.back() == '\r')) l.pop_back();
         size_t eq = l.find('='); if (eq == std::string::npos) continue;
@@ -37,10 +43,22 @@ static Settings LoadSettings() {
         else if (k == "target") s.targetId = U2W(v);
         else if (k == "sink") s.sinkId = U2W(v);
         else if (k == "hotkey") s.hotkey = v != "0";
-        else if (k.rfind("p.", 0) == 0) { for (int i = 0; i < dsp::P_COUNT; i++) if (k.substr(2) == dsp::kParams[i].id) s.params[i] = dsp::ClampParam(i, (float)atof(v.c_str())); }
+        else if (k == "room") s.room.FromCsv(v);   // malformed text keeps the standard layout
+        else if (k == "version") haveVersion = true;
+        else if (k.rfind("p.", 0) == 0) { for (int i = 0; i < dsp::P_COUNT; i++) if (k.substr(2) == dsp::kParams[i].id) { s.params[i] = dsp::ClampParam(i, (float)atof(v.c_str())); seen[i] = true; } }
         else if (k.rfind("rule.", 0) == 0) { int r = atoi(v.c_str()); if (r == RULE_ON || r == RULE_OFF) s.rules[Lower(k.substr(5))] = r; }
     }
     fclose(f);
+    if (const dsp::Preset* pr = dsp::FindPreset(s.preset.c_str())) {
+        // settings added in a later version start at the preset's value
+        for (int i = 0; i < dsp::P_COUNT; i++) if (!seen[i]) s.params[i] = pr->v[i];
+        // 0.1.x files (no version line): bass management changed in 0.2.0 (small fronts, subwoofer gets
+        // the sum, flat presets), so the old bass values are replaced by the preset's new ones once
+        if (!haveVersion) {
+            for (int i : {dsp::P_LFE, dsp::P_BASS, dsp::P_BASSF, dsp::P_PUNCH, dsp::P_REDIRECT}) s.params[i] = pr->v[i];
+            Log("app: settings from 0.1.x, bass settings reset to the %s preset's natural defaults", pr->name);
+        }
+    }
     return s;
 }
 
@@ -49,8 +67,9 @@ static void SaveSettings() {
     std::wstring tmp = g_settingsPath + L".tmp";
     FILE* f = _wfopen(tmp.c_str(), L"w");
     if (!f) return;
-    fprintf(f, "# SurroundSwitch settings (written automatically)\nmode=%d\nlastOnMode=%d\npreset=%s\ntarget=%s\nsink=%s\nhotkey=%d\n",
-            s.mode, g_lastOnMode, s.preset.c_str(), W2U(s.targetId).c_str(), W2U(s.sinkId).c_str(), s.hotkey ? 1 : 0);
+    fprintf(f, "# BetterAudioForWindows settings (written automatically)\nversion=%s\nmode=%d\nlastOnMode=%d\npreset=%s\ntarget=%s\nsink=%s\nhotkey=%d\n",
+            W2U(kVersion).c_str(), s.mode, g_lastOnMode, s.preset.c_str(), W2U(s.targetId).c_str(), W2U(s.sinkId).c_str(), s.hotkey ? 1 : 0);
+    fprintf(f, "# room = width,depth,compensation,seatX,seatY, then x,y for FL FR C LFE RL RR (metres)\nroom=%s\n", s.room.ToCsv().c_str());
     for (int i = 0; i < dsp::P_COUNT; i++) fprintf(f, "p.%s=%g\n", dsp::kParams[i].id, s.params[i]);
     for (auto& r : s.rules) fprintf(f, "rule.%s=%d\n", r.first.c_str(), r.second);
     fclose(f);
@@ -77,7 +96,7 @@ static std::string ThemeJson() {
 static const wchar_t* kRunKey = L"Software\\Microsoft\\Windows\\CurrentVersion\\Run";
 static bool AutostartEnabled() {
     wchar_t v[1024]; DWORD sz = sizeof v;
-    return RegGetValueW(HKEY_CURRENT_USER, kRunKey, L"SurroundSwitch", RRF_RT_REG_SZ, nullptr, v, &sz) == ERROR_SUCCESS;
+    return RegGetValueW(HKEY_CURRENT_USER, kRunKey, kAppName, RRF_RT_REG_SZ, nullptr, v, &sz) == ERROR_SUCCESS;
 }
 static void SetAutostart(bool on) {
     HKEY k;
@@ -85,9 +104,18 @@ static void SetAutostart(bool on) {
     if (on) {
         wchar_t exe[MAX_PATH]; GetModuleFileNameW(nullptr, exe, MAX_PATH);
         std::wstring cmd = L"\"" + std::wstring(exe) + L"\" --no-dashboard";
-        RegSetValueExW(k, L"SurroundSwitch", 0, REG_SZ, (const BYTE*)cmd.c_str(), (DWORD)((cmd.size() + 1) * sizeof(wchar_t)));
-    } else RegDeleteValueW(k, L"SurroundSwitch");
+        RegSetValueExW(k, kAppName, 0, REG_SZ, (const BYTE*)cmd.c_str(), (DWORD)((cmd.size() + 1) * sizeof(wchar_t)));
+    } else RegDeleteValueW(k, kAppName);
     RegCloseKey(k);
+}
+// 0.1.x registered itself under the old name. If that entry exists, replace it with one for this exe.
+static void MigrateAutostart() {
+    wchar_t v[1024]; DWORD sz = sizeof v;
+    if (RegGetValueW(HKEY_CURRENT_USER, kRunKey, kOldName, RRF_RT_REG_SZ, nullptr, v, &sz) != ERROR_SUCCESS) return;
+    SetAutostart(true);
+    HKEY k;
+    if (RegOpenKeyExW(HKEY_CURRENT_USER, kRunKey, 0, KEY_SET_VALUE, &k) == ERROR_SUCCESS) { RegDeleteValueW(k, kOldName); RegCloseKey(k); }
+    Log("app: moved Start with Windows over from the old SurroundSwitch entry");
 }
 
 static std::string AppJson() {
@@ -98,15 +126,15 @@ static std::string AppJson() {
 // ------------------------------------------------------------------------------------------------
 // tray icon (drawn at runtime: a listener ring with five satellites)
 // ------------------------------------------------------------------------------------------------
+// Logo colours: the blue-to-purple of the BetterAudioForWindows logo, darker on a light taskbar so
+// the glyph keeps >= 3:1 contrast. Upmix on = full colour; off = dimmed grey.
 static HICON MakeIcon(bool on) {
     const int S = GetSystemMetrics(SM_CXSMICON) > 16 ? 32 : 16, SS = 4;
     DWORD light = 0, sz = sizeof light;
     RegGetValueW(HKEY_CURRENT_USER, L"Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize", L"SystemUsesLightTheme", RRF_RT_REG_DWORD, nullptr, &light, &sz);
-    BYTE pal[32] = {}; DWORD psz = sizeof pal;
-    bool havePal = RegGetValueW(HKEY_CURRENT_USER, L"Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\Accent", L"AccentPalette", RRF_RT_REG_BINARY, nullptr, pal, &psz) == ERROR_SUCCESS;
-    int ai = light ? 4 : 1; // darker accent on a light taskbar, lighter accent on a dark one
-    BYTE ar = havePal ? pal[4 * ai] : 0, ag = havePal ? pal[4 * ai + 1] : 120, ab = havePal ? pal[4 * ai + 2] : 212;
-    BYTE fg = light ? 32 : 240;
+    const float c0[3] = {light ? 0.f : 43.f, light ? 110.f : 176.f, light ? 200.f : 255.f};    // blue (left)
+    const float c1[3] = {light ? 112.f : 160.f, light ? 52.f : 96.f, light ? 214.f : 255.f};   // purple (right)
+    const float fg = light ? 32.f : 240.f;
     BITMAPV5HEADER bi = {}; bi.bV5Size = sizeof bi; bi.bV5Width = S; bi.bV5Height = -S; bi.bV5Planes = 1; bi.bV5BitCount = 32; bi.bV5Compression = BI_BITFIELDS;
     bi.bV5RedMask = 0x00FF0000; bi.bV5GreenMask = 0x0000FF00; bi.bV5BlueMask = 0x000000FF; bi.bV5AlphaMask = 0xFF000000;
     void* bits = nullptr; HDC dc = GetDC(nullptr);
@@ -115,24 +143,25 @@ static HICON MakeIcon(bool on) {
     HBITMAP mask = CreateBitmap(S, S, 1, 1, nullptr);
     DWORD* px = (DWORD*)bits;
     const float sc = S / 32.f;
-    struct Dot { float x, y, r; bool accent; };
-    const Dot dots[] = {{16, 4.5f, 3.2f, false}, {5, 9, 3.2f, false}, {27, 9, 3.2f, false}, {6, 25, 3.2f, false}, {26, 25, 3.2f, false}, {16, 17, 4.2f, true}};
+    struct Dot { float x, y, r; };
+    // a listener ring with five satellites and a centre: the logo's speaker arc, reduced to what reads at 16 px
+    const Dot dots[] = {{16, 4.5f, 3.2f}, {5, 9, 3.2f}, {27, 9, 3.2f}, {6, 25, 3.2f}, {26, 25, 3.2f}, {16, 17, 4.2f}};
     for (int y = 0; y < S; y++) for (int x = 0; x < S; x++) {
-        float cov = 0, accCov = 0;
+        float cov = 0;
         for (int sy = 0; sy < SS; sy++) for (int sx = 0; sx < SS; sx++) {
             float fx = (x + (sx + 0.5f) / SS) / sc, fy = (y + (sy + 0.5f) / SS) / sc;
             float d = sqrtf((fx - 16) * (fx - 16) + (fy - 17) * (fy - 17));
-            bool ring = d > 8.f && d < 10.2f;
-            bool inDot = false, inAcc = false;
-            for (auto& dd : dots) { float e = sqrtf((fx - dd.x) * (fx - dd.x) + (fy - dd.y) * (fy - dd.y)); if (e < dd.r) { if (dd.accent) inAcc = true; else inDot = true; } }
-            if (inAcc && on) accCov += 1; else if (ring || inDot || inAcc) cov += 1;
+            bool hit = d > 8.f && d < 10.2f;
+            for (auto& dd : dots) if (sqrtf((fx - dd.x) * (fx - dd.x) + (fy - dd.y) * (fy - dd.y)) < dd.r) hit = true;
+            if (hit) cov += 1;
         }
-        cov /= SS * SS; accCov /= SS * SS;
-        float a = std::min(1.f, cov * (on ? 1.f : 0.55f) + accCov);
-        float r = (fg * cov * (on ? 1.f : 0.55f) + ar * accCov), g = (fg * cov * (on ? 1.f : 0.55f) + ag * accCov), b = (fg * cov * (on ? 1.f : 0.55f) + ab * accCov);
+        cov /= SS * SS;
+        float t = (x + 0.5f) / S, col[3];
+        for (int k = 0; k < 3; k++) col[k] = on ? c0[k] + (c1[k] - c0[k]) * t : fg;
+        float a = cov * (on ? 1.f : 0.55f);
         BYTE A = (BYTE)(a * 255);
         // premultiplied
-        px[y * S + x] = ((DWORD)A << 24) | ((DWORD)std::min(255.f, r) << 16) | ((DWORD)std::min(255.f, g) << 8) | (DWORD)std::min(255.f, b);
+        px[y * S + x] = ((DWORD)A << 24) | ((DWORD)std::min(255.f, col[0] * a) << 16) | ((DWORD)std::min(255.f, col[1] * a) << 8) | (DWORD)std::min(255.f, col[2] * a);
     }
     ICONINFO ii = {}; ii.fIcon = TRUE; ii.hbmColor = color; ii.hbmMask = mask;
     HICON ic = CreateIconIndirect(&ii);
@@ -141,13 +170,14 @@ static HICON MakeIcon(bool on) {
 }
 
 static void UpdateTray(bool add = false) {
+    if (g_dev) return;
     NOTIFYICONDATAW nid = {}; nid.cbSize = sizeof nid; nid.hWnd = g_hwnd; nid.uID = kTrayId;
     nid.uFlags = NIF_ICON | NIF_TIP | NIF_MESSAGE; nid.uCallbackMessage = WM_TRAY;
     int mode = g_engine.Mode();
     nid.hIcon = mode == MODE_OFF ? g_iconOff : g_iconOn;
     static const wchar_t* kModes[] = {L"Off", L"Auto", L"Always"};
     int n = g_engine.UpmixingCount();
-    std::wstring tip = std::wstring(L"SurroundSwitch - ") + kModes[mode] + L" \u00b7 " + U2W(g_engine.PresetName());
+    std::wstring tip = std::wstring(kAppName) + L" - " + kModes[mode] + L" \u00b7 " + U2W(g_engine.PresetName());
     if (mode != MODE_OFF) tip += L" \u00b7 " + std::to_wstring(n) + (n == 1 ? L" app upmixing" : L" apps upmixing");
     wcsncpy_s(nid.szTip, tip.c_str(), _TRUNCATE);
     Shell_NotifyIconW(add ? NIM_ADD : NIM_MODIFY, &nid);
@@ -166,7 +196,7 @@ static void Balloon(const std::wstring& title, const std::wstring& text) {
 static BOOL CALLBACK FindDash(HWND h, LPARAM lp) {
     wchar_t cls[64], title[128];
     GetClassNameW(h, cls, 64); GetWindowTextW(h, title, 128);
-    if (!wcscmp(cls, L"Chrome_WidgetWin_1") && !wcsncmp(title, L"SurroundSwitch", 14) && IsWindowVisible(h)) { *(HWND*)lp = h; return FALSE; }
+    if (!wcscmp(cls, L"Chrome_WidgetWin_1") && !wcsncmp(title, kAppName, wcslen(kAppName)) && IsWindowVisible(h)) { *(HWND*)lp = h; return FALSE; }
     return TRUE;
 }
 
@@ -234,7 +264,7 @@ static LRESULT CALLBACK WndProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
         if (wp == kHotkeyId) {
             int m = g_engine.Mode();
             SetModeUi(m == MODE_OFF ? g_lastOnMode : MODE_OFF);
-            Balloon(L"SurroundSwitch", g_engine.Mode() == MODE_OFF ? L"Upmix off" : (g_engine.Mode() == MODE_AUTO ? L"Upmix on (Auto)" : L"Upmix on (Always)"));
+            Balloon(kAppName, g_engine.Mode() == MODE_OFF ? L"Upmix off" : (g_engine.Mode() == MODE_AUTO ? L"Upmix on (Auto)" : L"Upmix on (Always)"));
         }
         return 0;
     case WM_TIMER:
@@ -253,15 +283,27 @@ static LRESULT CALLBACK WndProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
 
 int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, LPWSTR, int) {
     SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
-    HANDLE mtx = CreateMutexW(nullptr, TRUE, L"Local\\SurroundSwitch.Beta");
+    int argc = 0; LPWSTR* argv = CommandLineToArgvW(GetCommandLineW(), &argc);
+    for (int i = 1; i < argc; i++) if (std::wstring(argv[i]) == L"--dev") g_dev = true;
+    const wchar_t* wndClass = g_dev ? kDevWndClass : kWndClass;
+    // a running 0.1.x copy (old name) would upmix the same apps a second time
+    if (!g_dev) {
+        HANDLE old = OpenMutexW(SYNCHRONIZE, FALSE, L"Local\\SurroundSwitch.Beta");
+        if (old) {
+            CloseHandle(old); LocalFree(argv);
+            MessageBoxW(nullptr, L"The previous version (SurroundSwitch) is still running.\n\nQuit it from its tray icon (Exit), then start BetterAudioForWindows again.", kAppName, MB_ICONINFORMATION);
+            return 0;
+        }
+    }
+    HANDLE mtx = CreateMutexW(nullptr, TRUE, g_dev ? L"Local\\BetterAudioForWindows.Dev" : L"Local\\BetterAudioForWindows");
     if (GetLastError() == ERROR_ALREADY_EXISTS) {
-        HWND other = FindWindowW(kWndClass, nullptr);
+        HWND other = FindWindowW(wndClass, nullptr);
         if (other) PostMessageW(other, WM_SHOWDASH, 0, 0);
+        LocalFree(argv);
         return 0;
     }
     CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
 
-    int argc = 0; LPWSTR* argv = CommandLineToArgvW(GetCommandLineW(), &argc);
     bool openDash = true; int port = 47811;
     std::wstring targetMatch, sinkMatch;
     for (int i = 1; i < argc; i++) {
@@ -279,6 +321,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, LPWSTR, int) {
     if (s.mode != MODE_OFF) g_lastOnMode = s.mode;
     Log("app: starting %s", W2U(kVersion).c_str());
 
+    if (!g_dev) MigrateAutostart();
     g_engine.onSettingsChanged = [] { g_dirty = true; };
     g_engine.Start(s);
 
@@ -291,19 +334,20 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, LPWSTR, int) {
     };
     std::wstring ui = ExeDir() + L"\\ui";
     if (!g_server.Start(&g_engine, ui, port)) {
-        MessageBoxW(nullptr, L"SurroundSwitch could not start its local dashboard server.", L"SurroundSwitch", MB_ICONERROR);
+        MessageBoxW(nullptr, L"BetterAudioForWindows could not start its local dashboard server.", kAppName, MB_ICONERROR);
     } else {
         FILE* f = _wfopen((DataDir() + L"\\dashboard-url.txt").c_str(), L"w");
         if (f) { fprintf(f, "%s\n", g_server.Url().c_str()); fclose(f); }
     }
 
-    WNDCLASSW wc = {}; wc.lpfnWndProc = WndProc; wc.hInstance = inst; wc.lpszClassName = kWndClass;
+    WNDCLASSW wc = {}; wc.lpfnWndProc = WndProc; wc.hInstance = inst; wc.lpszClassName = wndClass;
     RegisterClassW(&wc);
-    g_hwnd = CreateWindowW(kWndClass, L"SurroundSwitch", 0, 0, 0, 0, 0, nullptr, nullptr, inst, nullptr);
+    g_hwnd = CreateWindowW(wndClass, kAppName, 0, 0, 0, 0, 0, nullptr, nullptr, inst, nullptr);
     g_taskbarCreated = RegisterWindowMessageW(L"TaskbarCreated");
     g_iconOn = MakeIcon(true); g_iconOff = MakeIcon(false);
     UpdateTray(true);
-    g_hotkeyOk = RegisterHotKey(g_hwnd, kHotkeyId, MOD_CONTROL | MOD_ALT | MOD_NOREPEAT, 'U') != 0;
+    if (!g_dev) g_hotkeyOk = RegisterHotKey(g_hwnd, kHotkeyId, MOD_CONTROL | MOD_ALT | MOD_NOREPEAT, 'U') != 0;
+    if (g_dev) Log("app: --dev instance (no tray icon, no hotkey)");
     SetTimer(g_hwnd, 1, 1000, nullptr);
     if (openDash) OpenDashboard();
 

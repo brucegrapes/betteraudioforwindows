@@ -1,5 +1,5 @@
 'use strict';
-/* SurroundSwitch dashboard. Talks only to the local SurroundSwitch process (same origin + token). */
+/* BetterAudioForWindows dashboard. Talks only to the local BetterAudioForWindows process (same origin + token). */
 
 const token = new URLSearchParams(location.search).get('t') || '';
 const CH = [
@@ -11,10 +11,11 @@ const MODES = ['Off', 'Auto', 'Always'];
 const GROUPS = [
   { id: 'centre', title: 'Centre & dialogue', params: ['center', 'focus', 'dialog'] },
   { id: 'surround', title: 'Surround', params: ['surround', 'sdelay', 'shicut', 'matrix', 'wrap', 'space'] },
-  { id: 'bass', title: 'Subwoofer & bass', params: ['lfe', 'xover', 'bass', 'bassf', 'punch', 'redirect'] },
+  { id: 'bass', title: 'Subwoofer & bass', params: ['redirect', 'lfe', 'xover', 'sublow', 'subalign', 'subpol', 'bass', 'bassf', 'punch'] },
   { id: 'output', title: 'Output', params: ['master', 'front', 'night'] },
 ];
-const FULL_ONLY = new Set(['front', 'center', 'focus', 'dialog', 'wrap', 'sdelay', 'redirect']);
+const FULL_ONLY = new Set(['front', 'center', 'focus', 'dialog', 'wrap', 'sdelay', 'redirect', 'subalign']);
+const TOGGLES = new Set(['redirect', 'subpol']);
 const OFF_AT_MIN = new Set(['center', 'surround', 'lfe']);
 
 let meta = null, state = null, appInfo = null, metersMsg = null;
@@ -33,7 +34,7 @@ async function api(op, params = {}) {
     const body = new URLSearchParams({ op, ...params });
     const r = await fetch(`/api/cmd?t=${encodeURIComponent(token)}`, { method: 'POST', headers: { 'Content-Type': 'application/x-www-form-urlencoded' }, body });
     if (!r.ok) toast('Command failed');
-  } catch { toast('SurroundSwitch is not responding'); }
+  } catch { toast('BetterAudioForWindows is not responding'); }
 }
 let toastTimer = 0;
 function toast(msg) {
@@ -74,9 +75,9 @@ function catColors() {
 const chColor = i => catColors()[CH[i].grp];
 
 // ---------------------------------------------------------------------------------------------
-// pages + keyboard (Ctrl+1..4, Ctrl+Tab, Ctrl+F)
+// pages + keyboard (Ctrl+1..5, Ctrl+Tab, Ctrl+F)
 // ---------------------------------------------------------------------------------------------
-const PAGES = ['live', 'sound', 'apps', 'setup'];
+const PAGES = ['live', 'sound', 'room', 'apps', 'setup'];
 let page = 'live';
 function setPage(p) {
   page = p;
@@ -92,7 +93,7 @@ $('.rail').addEventListener('keydown', e => {
   const n = btns[(i + (e.key === 'ArrowDown' ? 1 : btns.length - 1)) % btns.length]; n.focus(); setPage(n.dataset.page); e.preventDefault();
 });
 document.addEventListener('keydown', e => {
-  if (e.ctrlKey && !e.altKey && e.key >= '1' && e.key <= '4') { setPage(PAGES[+e.key - 1]); e.preventDefault(); }
+  if (e.ctrlKey && !e.altKey && e.key >= '1' && e.key <= String(PAGES.length)) { setPage(PAGES[+e.key - 1]); e.preventDefault(); }
   else if (e.ctrlKey && e.key === 'Tab') { const i = PAGES.indexOf(page); setPage(PAGES[(i + (e.shiftKey ? PAGES.length - 1 : 1)) % PAGES.length]); e.preventDefault(); }
   else if (e.ctrlKey && (e.key === 'f' || e.key === 'F')) { setPage('apps'); $('#appSearch').focus(); e.preventDefault(); }
 });
@@ -111,27 +112,21 @@ $$('#modeSeg button').forEach(b => b.addEventListener('click', () => { api('mode
 })();
 
 // ---------------------------------------------------------------------------------------------
-// room (speaker map)
+// room (live speaker map): drawn from the layout on the Room page
 // ---------------------------------------------------------------------------------------------
-const room = { spk: [] };
+const room = { spk: [], g: [], sig: '' };
 function buildRoom() {
   const svg = $('#room'); svg.textContent = '';
-  const cx = 210, cy = 180;
-  svg.appendChild(svgEl('rect', { class: 'floor', x: 14, y: 10, width: 392, height: 310, rx: 14 }));
-  [60, 110].forEach(r => svg.appendChild(svgEl('ellipse', { class: 'arc', cx, cy, rx: r * 1.35, ry: r })));
-  // listener
-  const lg = svgEl('g', { transform: `translate(${cx},${cy})` });
+  room.floor = svgEl('rect', { class: 'floor', rx: 10 }); svg.appendChild(room.floor);
+  room.rings = [1, 2].map(() => { const c = svgEl('ellipse', { class: 'arc' }); svg.appendChild(c); return c; });
+  const lg = svgEl('g');
   lg.appendChild(svgEl('circle', { class: 'listener', r: 9 }));
   lg.appendChild(svgEl('path', { class: 'listener', d: 'M-14 22 a14 12 0 0 1 28 0 z' }));
-  svg.appendChild(lg);
-  const t = svgEl('text', { class: 'val', x: cx, y: cy + 42 }); t.textContent = 'you'; svg.appendChild(t);
-  const pos = [
-    { x: cx - 128, y: 64 }, { x: cx + 128, y: 64 }, { x: cx, y: 44 }, { x: cx + 70, y: 40 },
-    { x: cx - 160, y: 268 }, { x: cx + 160, y: 268 },
-  ];
-  pos.forEach((p, i) => {
+  const t = svgEl('text', { class: 'val', y: 42 }); t.textContent = 'you'; lg.appendChild(t);
+  svg.appendChild(lg); room.listener = lg;
+  CH.forEach((c, i) => {
     const color = chColor(i);
-    const g = svgEl('g', { class: 'spk', transform: `translate(${p.x},${p.y})`, tabindex: 0, role: 'button', 'aria-label': `${CH[i].name}: play test sound` });
+    const g = svgEl('g', { class: 'spk', tabindex: 0, role: 'button', 'aria-label': `${c.name}: play test sound` });
     const defs = svgEl('radialGradient', { id: `glow${i}` });
     defs.appendChild(svgEl('stop', { offset: '0', 'stop-color': color, 'stop-opacity': '0.75' }));
     defs.appendChild(svgEl('stop', { offset: '1', 'stop-color': color, 'stop-opacity': '0' }));
@@ -142,19 +137,223 @@ function buildRoom() {
     const body = isSub ? svgEl('rect', { class: 'body', x: -17, y: -15, width: 34, height: 30, rx: 6, stroke: color })
                        : svgEl('rect', { class: 'body', x: -13, y: -17, width: 26, height: 34, rx: 6, stroke: color });
     g.appendChild(body);
-    const coneR = isSub ? 9 : 7;
-    g.appendChild(svgEl('circle', { class: 'cone', r: coneR, cy: isSub ? 0 : 3, stroke: color }));
+    g.appendChild(svgEl('circle', { class: 'cone', r: isSub ? 9 : 7, cy: isSub ? 0 : 3, stroke: color }));
     if (!isSub) g.appendChild(svgEl('circle', { class: 'cone', r: 2.2, cy: -10, stroke: color }));
     const ours = svgEl('circle', { class: 'ours', r: 24, stroke: color, 'stroke-dasharray': '0 151', transform: 'rotate(-90)' });
     g.appendChild(ours);
-    const lbl = svgEl('text', { class: 'lbl', y: isSub ? 31 : 34 }); lbl.textContent = CH[i].name; g.appendChild(lbl);
+    const lbl = svgEl('text', { class: 'lbl', y: isSub ? 31 : 34 }); lbl.textContent = c.name; g.appendChild(lbl);
     const val = svgEl('text', { class: 'val', y: isSub ? 45 : 48 }); val.textContent = '–'; g.appendChild(val);
-    const test = () => { api('test', { ch: i }); g.classList.add('testing'); setTimeout(() => g.classList.remove('testing'), 2000); toast(`Test sound: ${CH[i].name}`); };
+    const test = () => speakerTest(i, g);
     g.addEventListener('click', test);
     g.addEventListener('keydown', e => { if (e.key === 'Enter' || e.key === ' ') { test(); e.preventDefault(); } });
     svg.appendChild(g);
+    room.g.push(g);
     room.spk.push({ glow, ours, val });
   });
+  layoutLive(DEFAULT_ROOM);
+}
+function speakerTest(i, g) {
+  api('test', { ch: i });
+  if (g) { g.classList.add('testing'); setTimeout(() => g.classList.remove('testing'), 2000); }
+  toast(`Test sound: ${CH[i].name}`);
+}
+// Live view: each speaker drawn in its real direction from the seat (angle-true, distance
+// compressed so labels never collide); the Room page has the to-scale floor plan.
+function layoutLive(r) {
+  const sig = JSON.stringify([r.lx, r.ly, r.spk]);
+  if (sig === room.sig) return; room.sig = sig;
+  const cx = 210, cy = 170, RX = 150, RY = 115;
+  room.floor.setAttribute('x', 14); room.floor.setAttribute('y', 10); room.floor.setAttribute('width', 392); room.floor.setAttribute('height', 320);
+  room.rings.forEach((c, k) => { c.setAttribute('cx', cx); c.setAttribute('cy', cy); c.setAttribute('rx', RX * (k ? 1 : 0.55)); c.setAttribute('ry', RY * (k ? 1 : 0.55)); });
+  room.listener.setAttribute('transform', `translate(${cx},${cy})`);
+  const d = r.spk.map(([x, y]) => Math.max(0.3, Math.hypot(x - r.lx, y - r.ly)));
+  const dmax = Math.max(...d.filter((_, i) => i !== 3));
+  room.g.forEach((g, i) => {
+    const [x, y] = r.spk[i];
+    const a = Math.atan2(x - r.lx, -(y - r.ly));
+    const k = i === 3 ? 1.3 : 0.7 + 0.3 * Math.min(1, d[i] / dmax);
+    const px = clamp(cx + RX * k * Math.sin(a), 26, 394), py = clamp(cy - RY * k * Math.cos(a), 24, 288);
+    g.setAttribute('transform', `translate(${px.toFixed(1)},${py.toFixed(1)})`);
+  });
+}
+
+// ---------------------------------------------------------------------------------------------
+// Room page: draggable plan + distance compensation (mirrors dsp::ComputeRoom)
+// ---------------------------------------------------------------------------------------------
+const SPEED = 343, MAX_DELAY_MS = 40;
+const DEFAULT_ROOM = (() => {
+  const r = { w: 4.5, d: 4.0, lx: 2.25, ly: 2.4, comp: true, spk: [] };
+  [-30, 30, 0, 45, -110, 110].forEach(a => { const t = a * Math.PI / 180; r.spk.push([r.lx + 1.8 * Math.sin(t), r.ly - 1.8 * Math.cos(t)]); });
+  return r;
+})();
+function computeRoom(r, fill) {
+  const c = { dist: [], angle: [], delay: Array(6).fill(0), gain: Array(6).fill(0) };
+  r.spk.forEach(([x, y], i) => { const dx = x - r.lx, dy = y - r.ly; c.dist[i] = Math.max(0.3, Math.hypot(dx, dy)); c.angle[i] = Math.atan2(dx, -dy) * 180 / Math.PI; });
+  if (!r.comp) return c;
+  if (!fill) {
+    const dmax = Math.max(...c.dist), dmaxMain = Math.max(...c.dist.filter((_, i) => i !== 3));
+    c.dist.forEach((d, i) => { c.delay[i] = Math.min(MAX_DELAY_MS, (dmax - d) / SPEED * 1000); c.gain[i] = i === 3 ? 0 : Math.max(-12, 20 * Math.log10(d / dmaxMain)); });
+  } else {
+    const dref = (c.dist[0] + c.dist[1]) / 2;
+    [2, 4, 5].forEach(i => { c.gain[i] = clamp(20 * Math.log10(c.dist[i] / dref), -12, 6); });
+  }
+  return c;
+}
+const roomCsv = r => [r.w, r.d, r.comp ? 1 : 0, r.lx, r.ly, ...r.spk.flat()].map(v => (+v).toFixed(2)).join(',');
+const snap = v => Math.round(v / 0.05) * 0.05;
+const copyRoom = r => ({ w: r.w, d: r.d, lx: r.lx, ly: r.ly, comp: r.comp, spk: r.spk.map(p => p.slice()) });
+
+const plan = { r: copyRoom(DEFAULT_ROOM), editT: -1e9, sendTimer: 0, u: 100, drag: null, sig: '' };
+function editRoom(mutate) {
+  mutate(plan.r);
+  const r = plan.r;
+  r.w = clamp(r.w, 2, 15); r.d = clamp(r.d, 2, 15);
+  r.lx = clamp(r.lx, 0, r.w); r.ly = clamp(r.ly, 0, r.d);
+  r.spk.forEach(p => { p[0] = clamp(p[0], 0, r.w); p[1] = clamp(p[1], 0, r.d); });
+  plan.editT = performance.now();
+  renderRoom(true);
+  if (!plan.sendTimer) plan.sendTimer = setTimeout(() => { plan.sendTimer = 0; api('room', { v: roomCsv(plan.r) }); }, 60);
+}
+function buildPlan() {
+  const svg = $('#plan'); svg.textContent = '';
+  plan.gridG = svgEl('g'); svg.appendChild(plan.gridG);
+  plan.circle = svgEl('circle', { class: 'vcircle', 'clip-path': 'url(#floorClip)' }); svg.appendChild(plan.circle);
+  plan.lines = CH.map((c, i) => { const l = svgEl('line', { class: 'ray', stroke: chColor(i) }); svg.appendChild(l); return l; });
+  plan.spk = CH.map((c, i) => {
+    const color = chColor(i), isSub = i === 3;
+    const g = svgEl('g', { class: 'pspk', tabindex: 0, role: 'button', 'aria-label': `${c.name}. Drag to move, arrow keys to nudge, Enter for a test sound.` });
+    g.appendChild(svgEl('circle', { class: 'hit', r: 26 }));
+    const rot = svgEl('g');
+    if (isSub) { rot.appendChild(svgEl('rect', { class: 'body', x: -15, y: -15, width: 30, height: 30, rx: 5, stroke: color })); rot.appendChild(svgEl('circle', { class: 'cone', r: 8, stroke: color })); }
+    else { rot.appendChild(svgEl('rect', { class: 'body', x: -14, y: -9, width: 28, height: 18, rx: 4, stroke: color })); rot.appendChild(svgEl('line', { class: 'baffle', x1: -10, y1: 9, x2: 10, y2: 9, stroke: color })); }
+    g.appendChild(rot);
+    const lbl = svgEl('text', { class: 'lbl', y: 32 }); lbl.textContent = c.name; g.appendChild(lbl);
+    const val = svgEl('text', { class: 'val', y: 46 }); g.appendChild(val);
+    svg.appendChild(g);
+    makeDraggable(g, { kind: 'spk', i });
+    g.addEventListener('keydown', e => { if (e.key === 'Enter' || e.key === ' ') { speakerTest(i); e.preventDefault(); } });
+    return { g, rot, val };
+  });
+  const seat = svgEl('g', { class: 'pseat', tabindex: 0, role: 'button', 'aria-label': 'Listening seat. Drag to move, arrow keys to nudge.' });
+  seat.appendChild(svgEl('circle', { class: 'hit', r: 26 }));
+  seat.appendChild(svgEl('circle', { class: 'head', r: 10 }));
+  seat.appendChild(svgEl('path', { class: 'head', d: 'M-16 24 a16 13 0 0 1 32 0 z' }));
+  seat.appendChild(svgEl('path', { class: 'nose', d: 'M-4 -9 L0 -15 L4 -9' }));
+  const sl = svgEl('text', { class: 'lbl', y: 44 }); sl.textContent = 'Your seat'; seat.appendChild(sl);
+  svg.appendChild(seat); plan.seat = seat;
+  makeDraggable(seat, { kind: 'seat' });
+
+  $('#roomW').addEventListener('change', e => { const v = parseFloat(e.target.value); if (isFinite(v)) editRoom(r => { r.w = v; }); });
+  $('#roomD').addEventListener('change', e => { const v = parseFloat(e.target.value); if (isFinite(v)) editRoom(r => { r.d = v; }); });
+  $('#roomComp').addEventListener('click', e => { const on = e.currentTarget.getAttribute('aria-checked') !== 'true'; editRoom(r => { r.comp = on; }); toast(on ? 'Distance compensation on' : 'Distance compensation off'); });
+  $('#roomReset').addEventListener('click', () => { plan.r = copyRoom(DEFAULT_ROOM); plan.editT = performance.now(); renderRoom(true); api('roomReset'); toast('Standard speaker layout'); });
+
+  const rows = $('#compRows'); rows.textContent = '';
+  plan.rows = CH.map((c, i) => {
+    const r = el('div', 'ctr'); r.setAttribute('role', 'row');
+    const nm = el('div', 'cname'); const dot = el('i'); dot.style.setProperty('background', chColor(i)); nm.append(dot, document.createTextNode(c.name));
+    const cells = [el('div', 'num'), el('div', 'num'), el('div', 'num'), el('div', 'num'), el('div', 'num')];
+    r.append(nm, ...cells); rows.appendChild(r);
+    return cells;
+  });
+}
+function makeDraggable(g, what) {
+  const svg = $('#plan');
+  const toRoom = e => { const p = svg.createSVGPoint(); p.x = e.clientX; p.y = e.clientY; const q = p.matrixTransform(svg.getScreenCTM().inverse()); return [q.x / plan.u, q.y / plan.u]; };
+  const place = (x, y) => editRoom(r => { if (what.kind === 'seat') { r.lx = snap(x); r.ly = snap(y); } else { r.spk[what.i][0] = snap(x); r.spk[what.i][1] = snap(y); } });
+  g.addEventListener('pointerdown', e => {
+    if (e.button !== 0) return;
+    g.setPointerCapture(e.pointerId); g.focus({ preventScroll: true });
+    const [mx, my] = toRoom(e);
+    const [ox, oy] = what.kind === 'seat' ? [plan.r.lx, plan.r.ly] : plan.r.spk[what.i];
+    plan.drag = { g, what, dx: ox - mx, dy: oy - my, sx: e.clientX, sy: e.clientY, moved: false };
+    e.preventDefault();
+  });
+  g.addEventListener('pointermove', e => {
+    const d = plan.drag; if (!d || d.g !== g) return;
+    if (!d.moved && Math.hypot(e.clientX - d.sx, e.clientY - d.sy) < 4) return;
+    d.moved = true; g.classList.add('dragging');
+    const [mx, my] = toRoom(e); place(mx + d.dx, my + d.dy);
+  });
+  const end = () => {
+    const d = plan.drag; if (!d || d.g !== g) return;
+    plan.drag = null; g.classList.remove('dragging');
+    if (!d.moved && what.kind === 'spk') speakerTest(what.i);
+  };
+  g.addEventListener('pointerup', end); g.addEventListener('pointercancel', end);
+  g.addEventListener('keydown', e => {
+    const step = e.shiftKey ? 0.25 : 0.05;
+    const mv = { ArrowLeft: [-step, 0], ArrowRight: [step, 0], ArrowUp: [0, -step], ArrowDown: [0, step] }[e.key];
+    if (!mv) return;
+    const [x, y] = what.kind === 'seat' ? [plan.r.lx, plan.r.ly] : plan.r.spk[what.i];
+    place(x + mv[0], y + mv[1]); e.preventDefault();
+  });
+}
+const fmtSigned = (v, digits, unit) => { const r = +v.toFixed(digits); return `${r > 0 ? '+' : r < 0 ? '−' : ''}${Math.abs(r).toFixed(digits)} ${unit}`; };
+const fmtAngle = a => { const r = Math.round(a); return r === 0 ? '0°' : `${Math.abs(r)}° ${r < 0 ? 'L' : 'R'}`; };
+function renderRoom(local) {
+  if (!local && state && state.room && performance.now() - plan.editT > 800 && !plan.drag) {
+    const s = state.room; plan.r = { w: s.w, d: s.d, lx: s.lx, ly: s.ly, comp: s.comp, spk: s.spk.map(p => p.slice()) };
+  }
+  const r = plan.r;
+  layoutLive(r);
+  const full = computeRoom(r, false), fill = computeRoom(r, true);
+  // plan geometry: about 560 x 470 units for any room size, labels fit in the margin
+  const u = Math.min(560 / r.w, 470 / r.d); plan.u = u;
+  const pad = 60, W = r.w * u, H = r.d * u;
+  const svg = $('#plan');
+  const sig = JSON.stringify([r.w, r.d]);
+  if (sig !== plan.sig) {
+    plan.sig = sig;
+    svg.setAttribute('viewBox', `${-pad} ${-pad} ${W + 2 * pad} ${H + 2 * pad}`);
+    const g = plan.gridG; g.textContent = '';
+    const clip = svgEl('clipPath', { id: 'floorClip' }); clip.appendChild(svgEl('rect', { x: 0, y: 0, width: W, height: H, rx: 4 })); g.appendChild(clip);
+    g.appendChild(svgEl('rect', { class: 'pfloor', x: 0, y: 0, width: W, height: H, rx: 4 }));
+    for (let m = 0.5; m < r.w; m += 0.5) g.appendChild(svgEl('line', { class: Number.isInteger(m) ? 'g1' : 'g2', x1: m * u, y1: 0, x2: m * u, y2: H }));
+    for (let m = 0.5; m < r.d; m += 0.5) g.appendChild(svgEl('line', { class: Number.isInteger(m) ? 'g1' : 'g2', x1: 0, y1: m * u, x2: W, y2: m * u }));
+    for (let m = 1; m < r.w; m++) { const t = svgEl('text', { class: 'axis', x: m * u, y: H + 16 }); t.textContent = `${m} m`; g.appendChild(t); }
+    for (let m = 1; m < r.d; m++) { const t = svgEl('text', { class: 'axis end', x: -10, y: m * u + 4 }); t.textContent = `${m} m`; g.appendChild(t); }
+    g.appendChild(svgEl('rect', { class: 'screen', x: W * 0.3, y: -9, width: W * 0.4, height: 5, rx: 2 }));
+    const st = svgEl('text', { class: 'axis', x: W / 2, y: -18 }); st.textContent = 'Front · screen'; g.appendChild(st);
+  }
+  const X = m => (m * u).toFixed(1);
+  const dmaxMain = Math.max(...full.dist.filter((_, i) => i !== 3));
+  plan.circle.setAttribute('cx', X(r.lx)); plan.circle.setAttribute('cy', X(r.ly)); plan.circle.setAttribute('r', X(dmaxMain));
+  plan.circle.style.setProperty('display', r.comp ? '' : 'none');
+  plan.seat.setAttribute('transform', `translate(${X(r.lx)},${X(r.ly)})`);
+  plan.spk.forEach((s, i) => {
+    const [x, y] = r.spk[i];
+    s.g.setAttribute('transform', `translate(${X(x)},${X(y)})`);
+    if (i !== 3) s.rot.setAttribute('transform', `rotate(${(Math.atan2(-(r.lx - x), r.ly - y) * 180 / Math.PI).toFixed(1)})`);
+    s.val.textContent = `${full.dist[i].toFixed(2)} m`;
+    const l = plan.lines[i];
+    l.setAttribute('x1', X(r.lx)); l.setAttribute('y1', X(r.ly)); l.setAttribute('x2', X(x)); l.setAttribute('y2', X(y));
+  });
+  // inputs + table
+  const wIn = $('#roomW'), dIn = $('#roomD');
+  if (document.activeElement !== wIn) wIn.value = r.w.toFixed(1);
+  if (document.activeElement !== dIn) dIn.value = r.d.toFixed(1);
+  $('#roomComp').setAttribute('aria-checked', String(r.comp));
+  plan.rows.forEach((cells, i) => {
+    cells[0].textContent = `${full.dist[i].toFixed(2)} m`;
+    cells[1].textContent = fmtAngle(full.angle[i]);
+    cells[2].textContent = r.comp ? `${full.delay[i].toFixed(1)} ms` : '–';
+    cells[3].textContent = !r.comp ? '–' : i === 3 ? 'by ear' : fmtSigned(full.gain[i], 1, 'dB');
+    cells[4].textContent = !r.comp ? '–' : (i === 2 ? 'not used' : (i < 2 || i === 3) ? 'as is' : fmtSigned(fill.gain[i], 1, 'dB'));
+  });
+  // placement tips (ITU-R BS.775 / Dolby 5.1 guidance)
+  const tips = [];
+  const off = (idx, lo, hi) => idx.filter(i => { const a = Math.abs(full.angle[i]); return a < lo || a > hi; });
+  const say = idx => idx.map(i => `${CH[i].name} is at ${Math.round(Math.abs(full.angle[i]))}°`).join(' and ');
+  let o = off([0, 1], 20, 40);
+  if (o.length) tips.push(`${say(o)} from straight ahead; fronts give the most stable image at 22–30°.`);
+  o = off([4, 5], 90, 135);
+  if (o.length) tips.push(`${say(o)} from straight ahead; rears surround you best at 90–120°, beside to slightly behind you.`);
+  CH.forEach((c, i) => { if (i !== 3 && full.dist[i] < 0.75) tips.push(`${c.name} is only ${full.dist[i].toFixed(2)} m away; it will stand out even when turned down.`); });
+  const dref = (full.dist[0] + full.dist[1]) / 2;
+  if (r.comp && [4, 5].some(i => 20 * Math.log10(full.dist[i] / dref) > 6)) tips.push('The rears are much farther than the fronts; Fill mode raises them by 6 dB at most.');
+  const box = $('#roomTips'); box.textContent = '';
+  (tips.length ? tips : ['Placement looks good.']).forEach(t => box.appendChild(el('li', tips.length ? null : 'ok', t)));
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -308,7 +507,8 @@ const paramEls = {};
 let dragging = null;
 function fmtParam(p, v) {
   if (OFF_AT_MIN.has(p.id) && v <= p.min + 0.01) return 'Off';
-  if (p.id === 'redirect') return v >= 0.5 ? 'On' : 'Off';
+  if (TOGGLES.has(p.id)) return v >= 0.5 ? 'On' : 'Off';
+  if (p.id === 'subalign') return v === 0 ? '0 ms' : `${v > 0 ? '+' : '−'}${Math.abs(v).toFixed(1)} ms`;
   if (p.unit === 'dB') return `${v > 0 ? '+' : v < 0 ? '−' : ''}${Math.abs(v).toFixed(p.step < 1 ? 1 : 0)} dB`;
   if (p.unit === 'kHz') return `${v.toFixed(1)} kHz`;
   if (p.unit === '%') return `${Math.round(v)} %`;
@@ -336,7 +536,7 @@ function buildParams() {
       const val = el('span', 'slider-val', '');
       top.append(lab, val); row.appendChild(top);
       let input;
-      if (id === 'redirect') {
+      if (TOGGLES.has(id)) {
         input = el('button', 'toggle'); input.id = 'p_' + id; input.setAttribute('role', 'switch'); input.setAttribute('aria-checked', 'false'); input.appendChild(el('span'));
         input.addEventListener('click', () => { const on = input.getAttribute('aria-checked') !== 'true'; input.setAttribute('aria-checked', String(on)); api('param', { id: p.index, v: on ? 1 : 0 }); });
         top.insertBefore(input, val); val.remove();
@@ -447,11 +647,12 @@ function renderState() {
   meta.params.forEach((p, i) => {
     const pe = paramEls[p.id]; if (!pe) return;
     const v = state.params[i];
-    if (p.id === 'redirect') pe.input.setAttribute('aria-checked', String(v >= 0.5));
+    if (TOGGLES.has(p.id)) pe.input.setAttribute('aria-checked', String(v >= 0.5));
     else if (dragging !== p.id && document.activeElement !== pe.input) { pe.input.value = v; pe.val.textContent = fmtParam(p, v); setFill(pe.input, p); }
     else if (dragging !== p.id) { pe.val.textContent = fmtParam(p, +pe.input.value); }
   });
   renderApps();
+  renderRoom(false);
   // setup
   const tsel = $('#targetSel'), ssel = $('#sinkSel');
   const optSig = JSON.stringify([state.devices.map(d => d.id + d.ch), state.targetAuto, state.sinkAuto, t && t.id, state.sink && state.sink.id]);
@@ -508,12 +709,13 @@ function connect() {
 }
 
 async function init() {
-  if (!token) { $('#deviceLine').textContent = 'Open the dashboard from the SurroundSwitch tray icon.'; return; }
+  if (!token) { $('#deviceLine').textContent = 'Open the dashboard from the BetterAudioForWindows tray icon.'; return; }
   const r = await fetch(`/api/meta?t=${encodeURIComponent(token)}`);
-  if (!r.ok) { $('#deviceLine').textContent = 'Could not reach SurroundSwitch.'; return; }
+  if (!r.ok) { $('#deviceLine').textContent = 'Could not reach BetterAudioForWindows.'; return; }
   const d = await r.json(); meta = d.meta; appInfo = d.app;
   renderApp();
-  buildRoom(); buildMeters(); buildChips(); buildPresets(); buildParams();
+  buildRoom(); buildPlan(); buildMeters(); buildChips(); buildPresets(); buildParams();
+  renderRoom(true);
   sizeCanvases();
   connect();
   requestAnimationFrame(frame);

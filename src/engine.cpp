@@ -1,4 +1,4 @@
-// SurroundSwitch audio engine.
+// BetterAudioForWindows audio engine.
 //  * Per-app capture uses the documented Windows "process loopback" API (Windows 10 build 20348+):
 //    it only reads an app's audio, it never changes the app, the device or the driver.
 //  * The upmixed channels are played as an ordinary shared-mode stream on the 5.1 output.
@@ -324,6 +324,11 @@ void Engine::SpeakerTest(int ch) {
 }
 void Engine::SetTarget(const std::wstring& id) { { std::lock_guard<std::mutex> lk(sm_); s_.targetId = id; s_.targetMatch.clear(); } kick_ = true; Changed(true); }
 void Engine::SetSink(const std::wstring& id) { { std::lock_guard<std::mutex> lk(sm_); s_.sinkId = id; s_.sinkMatch.clear(); } kick_ = true; Changed(true); }
+void Engine::SetRoom(const RoomLayout& r) {
+    { std::lock_guard<std::mutex> lk(sm_); s_.room = r; s_.room.Clamp(); }
+    roomVer_++; Changed(true);   // no rescan: only the render thread's compensation changes
+}
+void Engine::ResetRoom() { SetRoom(RoomLayout()); }
 Settings Engine::GetSettings() { std::lock_guard<std::mutex> lk(sm_); return s_; }
 int Engine::UpmixingCount() { std::lock_guard<std::mutex> lk(sm_); int n = 0; for (auto& a : apps_) if (a.second->upmixing) n++; return n; }
 std::string Engine::PresetName() {
@@ -605,12 +610,13 @@ void Engine::RenderMain() {
     UINT32 period = (UINT32)(defP * kRate / 10000000);
     UINT32 targetPad = std::min<UINT32>(bufFrames, period + period / 4);
     ComPtr<IAudioRenderClient> rc; ac->GetService(IID_PPV_ARGS(&rc));
-    { ComPtr<IAudioSessionControl> sc; if (SUCCEEDED(ac->GetService(IID_PPV_ARGS(&sc)))) sc->SetDisplayName(L"SurroundSwitch (upmix)", nullptr); }
+    { ComPtr<IAudioSessionControl> sc; if (SUCCEEDED(ac->GetService(IID_PPV_ARGS(&sc)))) sc->SetDisplayName(L"BetterAudioForWindows (upmix)", nullptr); }
 
     Upmixer fill, full;
     fill.init(kRate, 512, true);
     full.init(kRate, 1024, false);
-    float prm[P_COUNT]; int localVer = -1;
+    float prm[P_COUNT]; int localVer = -1, localRoomVer = -1;
+    float roomGain[6] = {1, 1, 1, 1, 1, 1};   // Full-mode level compensation, also used for the test sound
     std::vector<float> inFill(2 * kMaxBlock), inFull(2 * kMaxBlock), pass(2 * kMaxBlock), tmp(2 * kMaxBlock), outA(6 * kMaxBlock), outB(6 * kMaxBlock), mix(6 * kMaxBlock);
     std::vector<std::shared_ptr<Worker>> snap; snap.reserve(64);
     PinkNoise pink; double testPhase = 0;
@@ -642,6 +648,15 @@ void Engine::RenderMain() {
         if (paramVer_.load() != localVer) {
             std::unique_lock<std::mutex> lk(sm_, std::try_to_lock);
             if (lk.owns_lock()) { memcpy(prm, s_.params, sizeof(prm)); localVer = paramVer_.load(); lk.unlock(); fill.setParams(prm); full.setParams(prm); }
+        }
+        if (roomVer_.load() != localRoomVer) {
+            std::unique_lock<std::mutex> lk(sm_, std::try_to_lock);
+            if (lk.owns_lock()) {
+                RoomLayout rl = s_.room; localRoomVer = roomVer_.load(); lk.unlock();
+                RoomComp cFill = ComputeRoom(rl, true), cFull = ComputeRoom(rl, false);
+                fill.setRoom(cFill); full.setRoom(cFull);
+                for (int c = 0; c < 6; c++) roomGain[c] = DbToLin(cFull.gainDb[c]);
+            }
         }
         bool byp = bypass_.load();
         fill.setBypass(byp); full.setBypass(byp);
@@ -681,10 +696,12 @@ void Engine::RenderMain() {
         int tch = testCh_.load(); ULONGLONG nowT = GetTickCount64(); bool testOn = tch >= 0 && nowT < testUntil_.load();
         for (UINT32 i = 0; i < n; i++) {
             for (int c = 0; c < 6; c++) mix[6 * i + c] = outA[6 * i + c] + outB[6 * i + c];
-            mix[6 * i] += pass[2 * i]; mix[6 * i + 1] += pass[2 * i + 1];
+            mix[6 * i] += pass[2 * i] * roomGain[0]; mix[6 * i + 1] += pass[2 * i + 1] * roomGain[1];
             if (testOn) {
                 double env = std::min(1.0, std::min(testPhase / 2400.0, (double)(testUntil_.load() - nowT) / 50.0));
-                float v = (tch == 3 ? 0.25f : 0.1f) * pink.next() * (float)env;  // about -20 dBFS (LFE a little hotter, it is band-limited by the sub)
+                // about -20 dBFS (LFE a little hotter, it is band-limited by the sub), level-matched
+                // for the speaker's distance so the test sounds equally loud at the seat
+                float v = (tch == 3 ? 0.25f : 0.1f) * pink.next() * (float)env * roomGain[tch];
                 mix[6 * i + tch] += v; testPhase += 1;
             }
             for (int c = 0; c < 6; c++) { float v = std::max(-1.f, std::min(1.f, mix[6 * i + c])); mix[6 * i + c] = v; oursAcc[c] += (double)v * v; }
@@ -875,7 +892,17 @@ std::string Engine::StateJson() {
     j += ",\"bypass\":" + std::string(bypass_ ? "true" : "false");
     j += ",\"params\":[";
     for (int i = 0; i < P_COUNT; i++) { if (i) j += ","; j += JNum(s_.params[i]); }
-    j += "],\"target\":" + (haveTarget_ ? DevJson(target_) : std::string("null"));
+    {
+        const RoomLayout& r = s_.room;
+        RoomComp cu = ComputeRoom(r, false), cf = ComputeRoom(r, true);
+        auto arr = [](const float* v, int prec) { std::string a = "["; for (int i = 0; i < 6; i++) { if (i) a += ","; a += JNum(v[i], prec); } return a + "]"; };
+        j += "],\"room\":{\"w\":" + JNum(r.w) + ",\"d\":" + JNum(r.d) + ",\"lx\":" + JNum(r.lx) + ",\"ly\":" + JNum(r.ly) +
+             ",\"comp\":" + (r.comp ? "true" : "false") + ",\"spk\":[";
+        for (int i = 0; i < 6; i++) { if (i) j += ","; j += "[" + JNum(r.sx[i]) + "," + JNum(r.sy[i]) + "]"; }
+        j += "],\"dist\":" + arr(cu.dist, 2) + ",\"angle\":" + arr(cu.angle, 0) + ",\"delay\":" + arr(cu.delayMs, 2) +
+             ",\"gain\":" + arr(cu.gainDb, 1) + ",\"fillGain\":" + arr(cf.gainDb, 1) + "}";
+    }
+    j += ",\"target\":" + (haveTarget_ ? DevJson(target_) : std::string("null"));
     j += ",\"sink\":" + (haveSink_ ? DevJson(sink_) : std::string("null"));
     j += ",\"targetAuto\":" + std::string(s_.targetId.empty() ? "true" : "false") + ",\"sinkAuto\":" + std::string(s_.sinkId.empty() ? "true" : "false");
     j += ",\"devices\":[";

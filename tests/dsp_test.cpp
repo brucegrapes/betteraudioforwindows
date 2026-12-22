@@ -4,6 +4,7 @@
 #include <random>
 #include <functional>
 #include <memory>
+#include <utility>
 
 using namespace dsp;
 static const char* kCh[6] = {"FL", "FR", "C", "LFE", "RL", "RR"};
@@ -144,6 +145,169 @@ int main() {
         for (int i = 0; i < 8192; i++) if (fabsf(out[6 * i + 2]) > best) { best = fabsf(out[6 * i + 2]); at = i; }
         printf("Centre burst (input 3000..3048) peak at %d -> centre delay ~%d samples\n", at, at - 3024);
         Check(abs(at - 3024 - u.latency()) < 48, "centre output is time-aligned with the fronts/LFE path");
+    }
+
+    // ------------------------------------------------------------------------------------------
+    // Room compensation
+    // ------------------------------------------------------------------------------------------
+    {
+        RoomLayout std_;
+        RoomComp f = ComputeRoom(std_, false), fi = ComputeRoom(std_, true);
+        float worst = 0;
+        for (int c = 0; c < 6; c++) worst = std::max({worst, fabsf(f.delayMs[c]), fabsf(f.gainDb[c]), fabsf(fi.gainDb[c])});
+        printf("Room: standard layout distances %.2f/%.2f/%.2f/%.2f/%.2f/%.2f m, angles FL %.0f C %.0f RL %.0f\n",
+               f.dist[0], f.dist[1], f.dist[2], f.dist[3], f.dist[4], f.dist[5], f.angle[0], f.angle[2], f.angle[4]);
+        Check(worst < 0.02f, "standard (ITU-R BS.775) layout needs no compensation");
+        Check(fabsf(f.angle[0] + 30) < 0.5f && fabsf(f.angle[1] - 30) < 0.5f && fabsf(f.angle[4] + 110) < 0.5f, "standard layout angles are +-30 / +-110 degrees");
+
+        RoomLayout r = std_; r.ly += 0.6f;   // seat moved 60 cm towards the back
+        RoomComp g = ComputeRoom(r, false), gf = ComputeRoom(r, true);
+        printf("Room: seat 0.6 m back -> dist FL %.2f RL %.2f m; delay FL %.2f RL %.2f ms; level FL %.1f RL %.1f dB; Fill RL %.1f dB\n",
+               g.dist[0], g.dist[4], g.delayMs[0], g.delayMs[4], g.gainDb[0], g.gainDb[4], gf.gainDb[4]);
+        float dmax = 0; for (int c = 0; c < 6; c++) dmax = std::max(dmax, g.dist[c]);
+        bool okD = true; for (int c = 0; c < 6; c++) okD &= fabsf(g.delayMs[c] - (dmax - g.dist[c]) / 343.f * 1000.f) < 0.01f;
+        Check(okD, "delays align every speaker to the farthest one (343 m/s)");
+        Check(g.delayMs[4] > 1.5f && g.gainDb[4] < -2.f && g.gainDb[2] > -0.01f && g.delayMs[2] < 0.01f && g.gainDb[0] > -0.3f,
+              "nearer rears are delayed and turned down; the farthest (centre) is untouched, fronts nearly so");
+        Check(gf.delayMs[4] == 0 && gf.gainDb[4] < -2.f && gf.gainDb[0] == 0, "fill mode: no delays, rear level matched to the app's own fronts");
+        Check(g.gainDb[3] == 0 && g.delayMs[3] >= 0, "subwoofer: delay only, level left to the user");
+
+        RoomLayout back; bool parsed = back.FromCsv(r.ToCsv());
+        Check(parsed && fabsf(back.ly - r.ly) < 0.01f && fabsf(back.sx[5] - r.sx[5]) < 0.01f && back.comp == r.comp, "layout survives the settings/API text round trip");
+        RoomLayout bad; Check(!bad.FromCsv("1,2,3") && fabsf(bad.w - 4.5f) < 1e-6f, "malformed layout text is rejected and leaves the layout unchanged");
+    }
+    {   // the original (A/B) path: delay and level on the front channels
+        Upmixer u; u.init(48000, 1024, false);
+        float p[P_COUNT]; memcpy(p, FindPreset("cinema")->v, sizeof(p)); u.setParams(p, true);
+        RoomComp rc = {}; rc.delayMs[0] = 2.0f; rc.gainDb[0] = -6.0206f; u.setRoom(rc);
+        u.setBypass(true);
+        std::vector<float> in(2 * 4096, 0.f), out(6 * 4096);
+        for (int k = 0; k < 6; k++) u.process(in.data(), out.data(), 4096);
+        in[2 * 100] = in[2 * 100 + 1] = 0.5f;
+        u.process(in.data(), out.data(), 4096);
+        int aL = -1, aR = -1; float bL = 0, bR = 0;
+        for (int i = 0; i < 4096; i++) { if (fabsf(out[6 * i]) > bL) { bL = fabsf(out[6 * i]); aL = i; } if (fabsf(out[6 * i + 1]) > bR) { bR = fabsf(out[6 * i + 1]); aR = i; } }
+        printf("Room A/B path: FL peak %.3f at %d, FR peak %.3f at %d (FL set to +2 ms, -6 dB)\n", bL, aL, bR, aR);
+        Check(aL - aR == 96 && fabsf(bL / bR - 0.5f) < 0.01f, "front delay (96 samples) and level (-6 dB) applied exactly");
+    }
+    {   // the upmix path: centre delayed 1 ms and -6 dB against an uncompensated run
+        auto burst = [](std::vector<float>& in) { for (int i = 0; i < 8192; i++) { float s = (i >= 3000 && i < 3048) ? 0.5f * (float)sin(2 * kPi * 1500 * (i - 3000) / 48000.0) : 0.f; in[2 * i] = in[2 * i + 1] = s; } };
+        float p[P_COUNT]; memcpy(p, FindPreset("cinema")->v, sizeof(p)); p[P_SDELAY] = 0; p[P_SPACE] = 0; p[P_DIALOG] = 0; p[P_FOCUS] = 0;
+        int at[2]; float pk[2];
+        for (int run = 0; run < 2; run++) {
+            Upmixer u; u.init(48000, 1024, false); u.setParams(p, true);
+            if (run) { RoomComp rc = {}; rc.delayMs[2] = 1.0f; rc.gainDb[2] = -6.0206f; u.setRoom(rc); }
+            std::vector<float> in(2 * 8192, 0.f), out(6 * 8192); burst(in);
+            u.process(in.data(), out.data(), 8192);
+            at[run] = -1; pk[run] = 0;
+            for (int i = 0; i < 8192; i++) if (fabsf(out[6 * i + 2]) > pk[run]) { pk[run] = fabsf(out[6 * i + 2]); at[run] = i; }
+        }
+        printf("Room upmix path: centre peak %d -> %d samples, level ratio %.3f\n", at[0], at[1], pk[1] / pk[0]);
+        Check(at[1] - at[0] == 48 && fabsf(pk[1] / pk[0] - 0.5f) < 0.02f, "centre delay (48 samples) and level (-6 dB) applied on the upmix path");
+    }
+    {   // moving a speaker while audio plays must not click
+        Upmixer u; u.init(48000, 1024, false);
+        float p[P_COUNT]; memcpy(p, FindPreset("cinema")->v, sizeof(p)); u.setParams(p, true);
+        const int n = 480; std::vector<float> in(2 * n), out(6 * n);
+        float prev = 0, maxStep = 0, peak = 0; long t = 0;
+        for (int blk = 0; blk < 400; blk++) {
+            if (blk == 200) { RoomComp rc = {}; rc.delayMs[2] = 3.1f; u.setRoom(rc); }   // centre jumps 149 samples
+            for (int i = 0; i < n; i++, t++) in[2 * i] = in[2 * i + 1] = 0.3f * (float)sin(tw * 1000 * t);
+            u.process(in.data(), out.data(), n);
+            for (int i = 0; i < n; i++) {
+                float v = out[6 * i + 2];
+                if (blk > 100) { maxStep = std::max(maxStep, fabsf(v - prev)); peak = std::max(peak, fabsf(v)); }
+                prev = v;
+            }
+        }
+        printf("Room delay change on a 1 kHz tone: largest sample step %.4f (steady-state limit %.4f)\n", maxStep, peak * 2 * (float)kPi * 1000 / 48000);
+        Check(maxStep < peak * 0.2f, "a delay change is crossfaded (no click)");
+    }
+
+    // ------------------------------------------------------------------------------------------
+    // Natural bass: bass management like an AV receiver with small speakers
+    // ------------------------------------------------------------------------------------------
+    auto bassParams = [](float* p, bool small) {
+        memcpy(p, FindPreset("cinema")->v, sizeof(float) * P_COUNT);
+        p[P_CENTER] = -30; p[P_SURR] = -30; p[P_SPACE] = 0; p[P_WRAP] = 0; p[P_MATRIX] = 0; p[P_DIALOG] = 0; p[P_FOCUS] = 0;
+        p[P_BASS] = 0; p[P_PUNCH] = 0; p[P_SUBLOW] = 15; p[P_XOVER] = 80; p[P_LFE] = 0; p[P_MASTER] = 0; p[P_REDIRECT] = small ? 1.f : 0.f;
+    };
+    // co-located acoustic sum FL + FR + LFE for a centred (mono) tone, relative to two full-range fronts
+    auto bassSum = [&](bool small, float f, float* corrFL = nullptr, int pol = 0) {
+        Upmixer u; u.init(48000, 1024, false);
+        float p[P_COUNT]; bassParams(p, small); p[P_SUBPOL] = (float)pol; u.setParams(p, true);
+        const int n = 48000; std::vector<float> in(2 * n), out(6 * n);
+        for (int i = 0; i < n; i++) in[2 * i] = in[2 * i + 1] = 0.2f * (float)sin(2 * kPi * f * i / 48000.0);
+        u.process(in.data(), out.data(), n);
+        double s = 0, ref = 0, xy = 0, xx = 0, yy = 0;
+        for (int i = n / 2; i < n; i++) {
+            double fl = out[6 * i], fr = out[6 * i + 1], lf = out[6 * i + 3];
+            s += (fl + fr + lf) * (fl + fr + lf); ref += 0.4 * 0.4 * 0.5;
+            xy += fl * lf; xx += fl * fl; yy += lf * lf;
+        }
+        if (corrFL) *corrFL = (float)(xy / sqrt(xx * yy + 1e-30));
+        return 10 * log10(s / ref);
+    };
+    {
+        float worstSmall = 0, worstLarge = 0;
+        printf("Bass sum FL+FR+LFE (dB re two full-range fronts):\n   Hz     small   large\n");
+        for (float f : {35.f, 50.f, 65.f, 80.f, 100.f, 130.f, 180.f, 250.f}) {
+            float a = (float)bassSum(true, f), b = (float)bassSum(false, f);
+            printf("  %4.0f  %+6.2f  %+6.2f\n", f, a, b);
+            worstSmall = std::max(worstSmall, fabsf(a)); worstLarge = std::max(worstLarge, fabsf(b));
+        }
+        Check(worstSmall < 1.0f, "small fronts: bass sums flat (within 1 dB) through the crossover, nothing doubled");
+        Check(worstLarge > 2.0f, "large fronts (copy to the subwoofer) is the uneven case, as expected");
+        float c80 = 0, c80inv = 0;
+        bassSum(true, 80.f, &c80); bassSum(true, 80.f, &c80inv, 1);
+        printf("Front/sub correlation at the 80 Hz crossover: %.2f (inverted sub %.2f)\n", c80, c80inv);
+        Check(c80 > 0.9f, "fronts and subwoofer are in phase at the crossover");
+        Check(c80inv < -0.9f, "Invert subwoofer flips its polarity");
+    }
+    {   // subwoofer time alignment: + delays the sub, - delays the other speakers
+        auto peaks = [&](float align, int& atFL, int& atLFE) {
+            Upmixer u; u.init(48000, 1024, false);
+            float p[P_COUNT]; bassParams(p, true); p[P_SUBALIGN] = align; u.setParams(p, true);
+            std::vector<float> in(2 * 8192, 0.f), out(6 * 8192);
+            for (int i = 0; i < 8192; i++) in[2 * i] = in[2 * i + 1] = (i >= 3000 && i < 3048) ? 0.4f * (float)sin(2 * kPi * 60 * (i - 3000) / 48000.0) : 0.f;
+            u.process(in.data(), out.data(), 8192);
+            float bF = 0, bL = 0; atFL = atLFE = -1;
+            for (int i = 0; i < 8192; i++) { if (fabsf(out[6 * i]) > bF) { bF = fabsf(out[6 * i]); atFL = i; } if (fabsf(out[6 * i + 3]) > bL) { bL = fabsf(out[6 * i + 3]); atLFE = i; } }
+        };
+        int f0, l0, f1, l1, f2, l2;
+        peaks(0, f0, l0); peaks(2, f1, l1); peaks(-2, f2, l2);
+        printf("Sub alignment: 0 ms FL %d LFE %d; +2 ms FL %d LFE %d; -2 ms FL %d LFE %d\n", f0, l0, f1, l1, f2, l2);
+        Check(l1 - l0 == 96 && f1 == f0 && f2 - f0 == 96 && l2 == l0, "subwoofer time alignment moves the sub by exactly 2 ms either way");
+    }
+    {   // subwoofer low limit
+        auto sub25 = [&](float lim) {
+            Upmixer u; u.init(48000, 1024, false);
+            float p[P_COUNT]; bassParams(p, true); p[P_SUBLOW] = lim; u.setParams(p, true);
+            const int n = 48000; std::vector<float> in(2 * n), out(6 * n);
+            for (int i = 0; i < n; i++) in[2 * i] = in[2 * i + 1] = 0.2f * (float)sin(2 * kPi * 22 * i / 48000.0);
+            u.process(in.data(), out.data(), n);
+            double e = 0; for (int i = n / 2; i < n; i++) e += out[6 * i + 3] * out[6 * i + 3];
+            return 10 * log10(e / (n / 2) + 1e-30);
+        };
+        double a = sub25(15), b = sub25(40);
+        printf("22 Hz rumble on the subwoofer: low limit 15 Hz %.1f dB, 40 Hz %.1f dB\n", a, b);
+        Check(a - b > 12, "subwoofer low limit removes rumble below it (24 dB/octave)");
+    }
+    {   // Fill mode: the subwoofer skips the STFT delay (same filters as Full mode, minus N samples)
+        auto lfePeak = [](bool fill) {
+            Upmixer u; u.init(48000, fill ? 512 : 1024, fill);
+            float p[P_COUNT]; memcpy(p, FindPreset("cinema")->v, sizeof(p)); p[P_SUBLOW] = 15; u.setParams(p, true);
+            std::vector<float> in(2 * 4096, 0.f), out(6 * 4096);
+            for (int k = 0; k < 2; k++) u.process(in.data(), out.data(), 4096);
+            in[2 * 100] = in[2 * 100 + 1] = 0.5f;
+            u.process(in.data(), out.data(), 4096);
+            int at = -1; float best = 0;
+            for (int i = 0; i < 4096; i++) if (fabsf(out[6 * i + 3]) > best) { best = fabsf(out[6 * i + 3]); at = i; }
+            return std::make_pair(at - 100, u.latency());
+        };
+        auto fi = lfePeak(true), fu = lfePeak(false);
+        printf("Subwoofer impulse peak after the input: Fill %d samples, Full %d samples (STFT delay %d)\n", fi.first, fu.first, fu.second);
+        Check(abs(fi.first - (fu.first - fu.second)) <= 2, "Fill mode: the subwoofer is not held back by the STFT delay");
     }
 
     printf("\n%s (%d failure%s)\n", failures ? "SOME CHECKS FAILED" : "ALL CHECKS PASSED", failures, failures == 1 ? "" : "s");

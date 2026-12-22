@@ -1,20 +1,36 @@
-# SurroundSwitch (beta)
+<p align="center"><img src="assets/logo.png" alt="BetterAudioForWindows logo" width="360"></p>
 
-Plays stereo apps (YouTube, Crunchyroll, music players) over a full 5.1 speaker setup on Windows. SurroundSwitch extracts a centre channel, ambience for the rears and bass for the subwoofer. It switches on automatically per app or by hotkey, and its dashboard shows what is playing on each speaker live.
+# BetterAudioForWindows (beta)
+
+**Home-theatre sound for Windows PCs.**
+
+Connect a 5.1 speaker system to a PlayStation, an Xbox or a TV and every speaker plays. Games come out in true surround, and the TV, soundbar or AV receiver upmixes ordinary stereo, so the centre, the rears and the subwoofer join in for films and music too. Connect the same speakers to a Windows PC and most of what you hear (YouTube, Crunchyroll, Netflix in the browser, Spotify) comes from the two front speakers only, because Windows itself does not upmix stereo.
+
+BetterAudioForWindows is that missing piece. It turns the stereo of any app into 5.1 the way a home-theatre receiver does:
+
+- a **centre channel** that keeps dialogue anchored to the screen
+- **ambience and matrix surround** in the rear speakers
+- **managed, phase-aligned bass** for the subwoofer, never played twice
+- **speaker-distance compensation** for your room, set by dragging speakers on a floor plan
+- **presets** modelled on Dolby Pro Logic II and Sony's cinema modes, from Cinema to Bass Boost
+
+It switches on per app, automatically or with a hotkey, and its dashboard shows live what every speaker is playing.
+
+The goal is the best sound a multichannel speaker setup can give on Windows, on a par with consoles and TVs. It handles 5.1 today; 7.1 is next on the [roadmap](#roadmap).
 
 It runs entirely in user mode. **No drivers, services or audio effects are installed, and no device setting is changed.** Your Realtek and Windows drivers are untouched; quit the app and everything is exactly as it was.
 
-> Version 0.1.0-beta. So far it has been tested only on silent virtual outputs (see [Test status](#test-status)). The first time you use it on your real speakers, start with the volume low.
+> Version 0.2.0-beta, previously called SurroundSwitch (see [Upgrading from SurroundSwitch](#upgrading-from-surroundswitch-01x)). So far it has been tested only on silent virtual outputs (see [Test status](#test-status)). The first time you use it on your real speakers, start with the volume low.
 
 ---
 
 ## Quick start
 
-1. Run `dist\SurroundSwitch.exe`. A speaker icon appears in the notification area and the dashboard opens.
+1. Run `dist\BetterAudioForWindows.exe`. A speaker icon appears in the notification area and the dashboard opens.
 2. Play a video in Edge, Firefox or the Crunchyroll app. In **Auto** mode media apps are upmixed as soon as they make sound.
 3. Press **Ctrl + Alt + U** at any time to turn upmixing off and on again.
 
-Closing the dashboard window does not stop SurroundSwitch. To quit, right-click the tray icon and choose **Exit**.
+Closing the dashboard window does not stop BetterAudioForWindows. To quit, right-click the tray icon and choose **Exit**.
 
 ## Modes
 
@@ -28,26 +44,26 @@ Per-app rules on the **Apps** page override the mode: **On** always upmixes that
 
 ## Fill mode and Full mode
 
-Windows has no supported way for one app to silence another app's sound without a driver, so SurroundSwitch offers two routes.
+Windows has no supported way for one app to silence another app's sound without a driver, so BetterAudioForWindows offers two routes.
 
 | | **Fill** (default, nothing to set up) | **Full** (best quality) |
 |---|---|---|
-| How | The app keeps playing its own front left/right; SurroundSwitch adds room ambience to the rears and deep bass to the subwoofer. | You route the app to a silent output (*Steam Streaming Speakers*). SurroundSwitch plays all six channels. |
+| How | The app keeps playing its own front left/right; BetterAudioForWindows adds room ambience to the rears and deep bass to the subwoofer. | You route the app to a silent output (*Steam Streaming Speakers*). BetterAudioForWindows plays all six channels. |
 | Centre | Not used. Voices stay in the fronts. | Full centre extraction; the fronts give up what moves to the centre. |
 | Timing | Added channels arrive **about 50–70 ms** after the fronts. That is fine for ambience and deep bass, but a late copy of a voice sounds like an echo, so Fill never adds one. | All six channels are in step. Picture-to-sound delay grows by **about 65–80 ms**, inside the usual lip-sync tolerance when sound is late. |
 | Setup | None. | Windows **Settings > System > Sound > Volume mixer**: set the app's output to *Speakers (Steam Streaming Speakers)*. The **Apps** page has a button for this. |
 
-**Important for Full mode:** an app routed to the silent output is silent while SurroundSwitch is closed. To undo the routing, set the app back to **Default** in the volume mixer.
+**Important for Full mode:** an app routed to the silent output is silent while BetterAudioForWindows is closed. To undo the routing, set the app back to **Default** in the volume mixer.
 
 ## Presets
 
-The presets are modelled on published descriptions of well-known home-cinema modes. They are not licensed implementations, and SurroundSwitch is not affiliated with Dolby, Sony or Harman.
+The presets are modelled on published descriptions of well-known home-cinema modes. They are not licensed implementations, and BetterAudioForWindows is not affiliated with Dolby, Sony or Harman.
 
 | Preset | Modelled on | In short |
 |---|---|---|
-| **Cinema** | Dolby Pro Logic II *Movie* | Focused centre dialogue; ambience and matrix-surround (out-of-phase) content to the rears with a 7 kHz roll-off and 10 ms delay; 80 Hz crossover. |
+| **Cinema** | Dolby Pro Logic II *Movie* | Focused centre dialogue; ambience and matrix-surround (out-of-phase) content to the rears with a 7 kHz roll-off and 10 ms delay; bass below 80 Hz managed to the subwoofer and kept flat. |
 | **Cinema Hall** | Sony Digital Cinema Sound / *Cinema Studio* | Large-room early reflections in the rears and a gentle wrap-around, for a dubbing-stage sense of space. |
-| **Bass Boost** | Harman-style bass shelf + Dolby 120 Hz LFE band | +6 dB shelf at 105 Hz, subwoofer +3 dB covering up to 120 Hz, punch at 55 Hz, deep bass taken off the satellites (Full mode), and 3 dB of headroom so it stays clean. |
+| **Bass Boost** | Harman-style bass shelf + Dolby 120 Hz LFE band | +6 dB shelf at 105 Hz, all bass up to 120 Hz managed to the subwoofer, a touch of punch at 55 Hz, rumble below 30 Hz removed, and 3 dB of headroom so it stays clean. |
 | **Music** | Dolby Pro Logic II *Music* (wide centre, panorama) | Wide centre so vocals stay natural, soft rears with some wrap-around, no extra delay. |
 | **Dialogue** | Dialogue-enhancement modes | Strong centre focus with a presence lift; quieter rears and subwoofer; light compression. Good for anime and talk videos. |
 | **Night** | Late-night modes | Heavy compression, clear centre, low subwoofer. |
@@ -62,12 +78,52 @@ The tray icon opens the dashboard in a separate Edge app window. It also opens f
 
 | Page | Shortcut | What it shows |
 |---|---|---|
-| **Live** | Ctrl+1 | Speaker map lit by live level (click a speaker for a 2-second test sound), six channel meters with peak hold, spectrum per channel, 30-second level history. The inner ring and white bar show what SurroundSwitch itself adds. |
+| **Live** | Ctrl+1 | Speaker map lit by live level, each speaker drawn in its real direction from your seat (click a speaker for a 2-second test sound), six channel meters with peak hold, spectrum per channel, 30-second level history. The inner ring and white bar show what BetterAudioForWindows itself adds. |
 | **Sound** | Ctrl+2 | Presets and all parameters, grouped as Centre, Surround, Subwoofer and Output. |
-| **Apps** | Ctrl+3 | Every app playing sound: route, content (stereo/multichannel), status, level and per-app rule. Ctrl+F filters the list. |
-| **Setup** | Ctrl+4 | Output choice, Start with Windows, engine health (delay, underruns, limiter) and the safety summary. |
+| **Room** | Ctrl+3 | Floor plan of your room: drag the speakers and your seat (arrow keys move 5 cm, Shift+arrow 25 cm). BetterAudioForWindows compensates each speaker's delay and level for its distance, and suggests better angles. See [Room compensation](#room-compensation). |
+| **Apps** | Ctrl+4 | Every app playing sound: route, content (stereo/multichannel), status, level and per-app rule. Ctrl+F filters the list. |
+| **Setup** | Ctrl+5 | Output choice, Start with Windows, engine health (delay, underruns, limiter) and the safety summary. |
 
 Ctrl+Tab cycles the pages. The UI follows the Windows light/dark setting and accent colour, using the [Argus design principles](https://argustask.com/en/docs/design/).
+
+## Room compensation
+
+Speakers are rarely all the same distance from the sofa. A nearer speaker is heard earlier and louder, which pulls the sound towards it. The Room page fixes this the way an AV receiver's speaker-distance setup does:
+
+1. Enter the room's width and depth (it is drawn with the screen at the top).
+2. Drag each speaker and your seat to where they really are. For best results, measure from your head to each speaker.
+3. Leave **Compensate for speaker distances** on.
+
+What BetterAudioForWindows then does (sound travels about 2.9 ms per metre):
+
+| | Delay | Level |
+|---|---|---|
+| **Full mode** | Nearer speakers are delayed so all six arrive at your seat together (up to 40 ms). | Nearer speakers are turned down by the inverse-distance law (−6 dB per halving of distance) to match the farthest main speaker, down to −12 dB. Nothing is ever raised, so nothing can clip. |
+| **Fill mode** | None: the app plays your fronts itself and the channels BetterAudioForWindows adds already arrive 50–70 ms late. | Rear level matched to the average front distance, −12 to +6 dB. |
+| **Subwoofer** | Same delay rule as the other speakers. Fine-tune by ear with *Subwoofer time alignment* (see [Natural bass](#natural-bass)). | Not changed: bass at the seat depends on room modes more than distance. Set it by ear with *Subwoofer level*. |
+
+Delay changes are crossfaded over 10 ms, so dragging a speaker while audio plays never clicks. The test sound and the *Hold to compare* original are level-matched the same way. **Standard layout** resets to ITU-R BS.775 (every speaker 1.8 m away, fronts at ±30°, surrounds at ±110°), where no compensation is needed. The page also points out speakers outside the recommended angles (fronts 22–30°, surrounds 90–120°) or very close to you.
+
+## Natural bass
+
+A home-theatre receiver does not just add a subwoofer: it *manages* the bass. BetterAudioForWindows does the same, following Sony's receiver setup guides and KEF's advice for systems with a subwoofer (see [Sources](#sources)).
+
+- **Small front speakers** (on in every preset; Full mode). Bass below the crossover moves from the fronts, centre and rears to the subwoofer through matched 4th-order Linkwitz-Riley filters. Nothing is played twice and the fronts and subwoofer stay in phase, so the bass at your seat is as flat as the recording (within 0.35 dB from 35 to 250 Hz in the offline test). Turning it off is Sony's *Large* setting: the fronts keep their bass and the subwoofer adds a copy, which is louder but booms below the crossover and goes thin around it.
+- **Crossover.** 80 Hz is the THX reference for bookshelf speakers. Small PC satellites usually need 100–150 Hz.
+- **Subwoofer level.** With small fronts the subwoofer carries all the low bass. Set it by ear so that low notes sound as loud as the rest.
+- **Subwoofer low limit** (default 25 Hz). Removes rumble below what your subwoofer can play cleanly. Set it near the subwoofer's lowest rated frequency; small PC subwoofers usually stop around 35–40 Hz.
+- **Invert subwoofer** and **Subwoofer time alignment** (Full mode, ±10 ms, like Sony's *LFE Time Alignment*). If bass around the crossover sounds thin at your seat, or kick drums feel detached from the bass, try these.
+- **Only Bass Boost lifts the bass.** The other presets keep it flat, as recorded.
+
+In Fill mode the app plays its own full-range fronts, so the subwoofer can only add bass below 80 Hz. It is fed straight from the input to keep it as close in time as possible, but it still arrives 50–70 ms after the fronts. **For the most natural bass, use Full mode.**
+
+## Upgrading from SurroundSwitch 0.1.x
+
+BetterAudioForWindows is the new name of SurroundSwitch. To upgrade:
+
+1. Quit SurroundSwitch from its tray icon (**Exit**). If it is still running, BetterAudioForWindows tells you and does not start, so the two never upmix the same app twice.
+2. Build or copy the new version into the same `dist` folder. `build.cmd` removes the old `SurroundSwitch.exe`.
+3. Start `BetterAudioForWindows.exe`. Your settings in `dist\data\settings.ini` carry over, except five bass settings (subwoofer level, bass boost and its corner, punch, small front speakers), which are reset once to your preset's new values (see [Natural bass](#natural-bass)). If **Start with Windows** was on, its entry is moved to the new name on first start.
 
 ## Safety and footprint
 
@@ -76,7 +132,7 @@ Ctrl+Tab cycles the pages. The UI follows the Windows light/dark setting and acc
 - A safety limiter sits on every output: 0.5 dB below full scale for the five main channels and separately for the subwoofer.
 - The dashboard server listens on 127.0.0.1 only. It needs a random per-run token and refuses requests from other hosts or websites.
 - Files are written only next to the exe, in `dist\data\`: `settings.ini`, `log.txt` (rotated at 512 KB), `dashboard-url.txt` and `dashboard-profile\` (the dashboard window's own Edge profile).
-- The registry is touched only if you turn on **Start with Windows**, which writes `HKCU\Software\Microsoft\Windows\CurrentVersion\Run\SurroundSwitch`.
+- The registry is touched only if you turn on **Start with Windows**, which writes `HKCU\Software\Microsoft\Windows\CurrentVersion\Run\BetterAudioForWindows`.
 
 **To remove it:** turn off *Start with Windows* if you enabled it, set any app you routed for Full mode back to *Default*, quit from the tray, and delete the folder.
 
@@ -89,24 +145,34 @@ Checked so far:
   - echo guards: in Fill mode no centre and no voice in the rears for every preset; no dialogue in the hall reflections; a voice mixed with ambience adds under 1 dB to the rears
   - clip safety of every preset at full scale
   - latency and centre alignment
+  - natural bass: front + subwoofer sum flat within 1 dB from 35 to 250 Hz with small fronts, in phase at the crossover; polarity inversion; time alignment exact to the sample; rumble removed below the low limit; the Fill-mode subwoofer not held back by the analysis delay
+  - room compensation: no change for the standard layout, delays aligned to the farthest speaker at 343 m/s, exact delay and level on the upmix and compare paths, click-free delay changes, settings round trip and rejection of malformed layouts
 - **End-to-end on silent Steam virtual devices** (no sound on the real speakers): capture → upmix → output on both routes; 48,000 frames/s in and out; no underruns or resyncs once running. The output queue adapts in the first second, with at most 4 brief dropouts. DSP load is about 4–5 % of real time.
-- **Dashboard**: all four pages, live meters and spectrum, preset changes and saved settings. The API refuses a wrong token, a foreign `Host` header and cross-site POSTs.
+- **Dashboard**: all five pages, live meters and spectrum, preset changes and saved settings. Room page: dragging and keyboard nudging of speakers and seat, room size, compensation on/off, reset, the layout saved and reloaded after a restart, and out-of-range values clamped by the engine. The new subwoofer controls reach the engine and are clamped, and a 0.1.x settings file gets its bass settings reset exactly once. The API refuses a wrong token, a foreign `Host` header and cross-site POSTs.
 
 Not yet verified:
 - Listening on the real Realtek 5.1 speakers.
 - Real YouTube and Crunchyroll streams. If Crunchyroll is not picked up in Auto mode, set its rule to **On** on the Apps page.
+
+## Roadmap
+
+- **7.1 speaker setups**: side and rear surrounds, with the upmix spreading ambience across all four.
+- **Drift-free Full mode**: a resampler between the silent output and the sound card, so long sessions never skip.
+- Tuning from listening tests on real speakers.
+
+Ideas and bug reports are welcome in the issues.
 
 ## Known limitations
 
 - **Clock drift:** in Full mode the silent output and the Realtek card run on different clocks. With no resampler yet, a small skip ("resync") can happen occasionally in long sessions. The count is on the Setup page.
 - **Fill-mode delay**, as described above.
 - Apps using exclusive-mode WASAPI or ASIO bypass the Windows mixer and cannot be captured.
-- Needs Windows 10 build 20348 or later (Windows 11 recommended). This PC runs an Insider build, where audio APIs can change.
+- Needs Windows 10 build 20348 or later (Windows 11 recommended). Developed and tested on a Windows 11 Insider build (26320), where audio APIs can change.
 
 ## Command line
 
 ```
-SurroundSwitch.exe [--no-dashboard] [--target <name part>] [--sink <name part>] [--port <n>]
+BetterAudioForWindows.exe [--no-dashboard] [--target <name part>] [--sink <name part>] [--port <n>] [--dev]
 ```
 
 | Option | Meaning |
@@ -115,18 +181,19 @@ SurroundSwitch.exe [--no-dashboard] [--target <name part>] [--sink <name part>] 
 | `--target` | Output to upmix onto, matched by part of its name. Default: the default device if it has 6+ channels, else the first 6+ channel output. |
 | `--sink` | Silent output for Full mode. Default: *Steam Streaming Speakers*. |
 | `--port` | Dashboard port (default 47811, then the next free one). |
+| `--dev` | Test copy that can run next to the installed one: its own instance lock, no tray icon, no hotkey. Settings and log go to the `data` folder next to that exe. Combine with `--no-dashboard` and `--target`/`--sink` pointing at silent outputs. |
 
 ## Building
 
 Needs Visual Studio 2019 or newer with **Desktop development with C++** and Windows SDK 10.0.20348+. `tools\vsenv.cmd` finds the compiler through vswhere.
 
 ```
-.\build.cmd         rem dist\SurroundSwitch.exe + dist\ui
+.\build.cmd         rem dist\BetterAudioForWindows.exe + dist\ui
 .\build_test.cmd    rem offline DSP checks
 .\build_spike.cmd   rem build\spike.exe diagnostics tool
 ```
 
-On this PC cmd does not run scripts from the current folder by bare name, so keep the `.\`.
+Some cmd setups do not run scripts from the current folder by bare name, so keep the `.\`.
 
 `build\spike.exe` is a small diagnostics tool:
 - `tone <device> <secs>` plays a 440/660 Hz test tone.
@@ -139,7 +206,7 @@ Use the silent Steam devices with it to avoid sound on the speakers.
 
 | Path | Contents |
 |---|---|
-| `src/dsp.h` | Header-only DSP: STFT upmixer, crossover/LFE, EQ, reflections, compressor, limiters, presets and parameter table. |
+| `src/dsp.h` | Header-only DSP: STFT upmixer, crossover/LFE, EQ, reflections, room compensation (`RoomLayout`, `ComputeRoom`), compressor, limiters, presets and parameter table. |
 | `src/engine.*` | Device and session scanning, per-app capture threads, render and monitor threads, JSON state. |
 | `src/server.*` | Localhost HTTP + Server-Sent Events server for the dashboard. |
 | `src/main.cpp` | Tray icon, menu, hotkey, settings file, autostart, dashboard window. |
@@ -147,8 +214,10 @@ Use the silent Steam devices with it to avoid sound on the speakers.
 | `ui/` | Dashboard (plain HTML/CSS/JS, no external resources). |
 | `tests/` | `dsp_test.cpp` (offline checks) and `spike.cpp` (diagnostics). |
 | `tools/vsenv.cmd` | Locates the MSVC environment. |
+| `src/app.rc` | Exe icon and version information. |
+| `assets/` | Logo (`logo.png`), square logo mark and `app.ico` (made from the logo). |
 
-The version string is `kVersion` in `src/main.cpp`. Record changes in [CHANGELOG.md](CHANGELOG.md).
+The version is `kVersion` in `src/main.cpp` and the version block in `src/app.rc`. Record changes in [CHANGELOG.md](CHANGELOG.md).
 
 ### How the upmix works
 
@@ -156,13 +225,15 @@ Each block of stereo is analysed in the frequency domain:
 - FFT size 1024 (Full) or 512 (Fill), sqrt-Hann window, 75 % overlap.
 - Time- and frequency-smoothed cross-spectra give a per-bin estimate of how centred, how diffuse and how anti-phase the sound is.
 - Centred energy goes to the centre. Diffuse, uncorrelated ambience and anti-phase (matrix-encoded) content go to the rears. The front gain is reduced to keep total power constant.
-- Bass is kept out of the centre and rears. The subwoofer gets a 4th-order Linkwitz-Riley low-pass.
+- Bass is kept out of the centre and rears. With small front speakers the fronts get a 4th-order Linkwitz-Riley high-pass and the subwoofer the matching low-pass of their sum, so the two add up flat and in phase.
 
 Time-domain stages then add:
 - dialogue presence EQ
-- bass shelf and punch
+- bass shelf and punch (Bass Boost)
+- subwoofer low limit, polarity and time alignment
 - rear delay and high-cut
 - early reflections (Cinema Hall)
+- per-speaker room compensation (delay and level)
 - optional night compression
 - the safety limiters
 
@@ -171,9 +242,11 @@ Time-domain stages then add:
 - Dolby Pro Logic II modes and controls (Panorama, Dimension, Center Width): [Dolby DP564 manual](https://www.manualsdir.com/manuals/76739/dolby-laboratories-dp564.html?page=36), [Samsung support: Dolby Pro Logic II modes](https://www.samsung.com/sg/support/tv-audio-video/how-to-use-dolby-pro-logic-2-mode-in-audio-setting/)
 - Sony Digital Cinema Sound / Cinema Studio: [Sony Pro Audio story](https://www.sony.co.jp/en/Products/proaudio/en/story/story04.html), [Sony STR-DE1075 manual](https://www.manualsdir.com/manuals/445346/sony-str-de1075.html?page=27)
 - Bass management, 80 Hz THX crossover, 120 Hz LFE: [Audioholics: Bass management](https://www.audioholics.com/subwoofer-setup/bass-management-the-right-stuff), [Audioholics: LFE crossover](https://audioholics.com/subwoofer-setup/setting-the-subwoofer-lfe-crossover-for-best-performance)
+- Sony AV receiver setup (STR-DN1070 / STR-DN1080 help guides): [Speaker size (Large/Small)](https://helpguide.sony.net/ha/strdn107/v1/en/contents/TP0000960519.html), [Crossover frequency](https://helpguide.sony.net/ha/strdn107/v1/en/contents/TP0000960520.html), [LFE Time Alignment](https://helpguide.sony.net/ha/strdn107/v1/en/contents/TP0000964130.html), [Subwoofer Low Pass Filter](https://helpguide.sony.net/ha/strdn108/v1/en/contents/TP0001221398.html)
+- KEF, large or small speaker settings with a subwoofer: [KEF blog](https://us.kef.com/blogs/news/large-or-small-setting-your-av-receiver-for-your-speakers)
 - Harman bass shelf: [Crutchfield visits Harman](https://www.crutchfield.com/S-DxrAFq0HpTW/learn/crutchfield-visits-harman.html)
 - Upmix method: C. Avendano & J.-M. Jot, "A frequency-domain approach to multichannel upmix", JAES 2004.
 - Windows process loopback: [AUDIOCLIENT_PROCESS_LOOPBACK_PARAMS](https://learn.microsoft.com/en-us/windows/win32/api/audioclientactivationparams/ns-audioclientactivationparams-audioclient_process_loopback_params)
 - UI: [Argus design principles](https://argustask.com/en/docs/design/)
 
-Dolby, Pro Logic, Sony, Digital Cinema Sound, THX and Harman are trademarks of their owners.
+Dolby, Pro Logic, Sony, Digital Cinema Sound, THX, Harman, KEF, PlayStation and Xbox are trademarks of their owners. BetterAudioForWindows is not affiliated with any of them.

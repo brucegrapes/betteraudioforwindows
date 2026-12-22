@@ -1,5 +1,6 @@
-// SurroundSwitch DSP: stereo -> 5.1 frequency-domain upmixer plus bass management,
-// dialogue EQ, room reflections, night compressor and a safety limiter.
+// BetterAudioForWindows DSP: stereo -> 5.1 frequency-domain upmixer plus bass management,
+// dialogue EQ, room reflections, speaker distance compensation, night compressor and a safety
+// limiter.
 // Header-only so the offline test can include it directly.
 #pragma once
 #include <cmath>
@@ -7,6 +8,9 @@
 #include <vector>
 #include <cstring>
 #include <algorithm>
+#include <string>
+#include <cstdio>
+#include <cstdlib>
 
 namespace dsp {
 
@@ -20,7 +24,7 @@ enum ParamId {
     P_MASTER, P_FRONT, P_CENTER, P_FOCUS, P_DIALOG,
     P_SURR, P_SDELAY, P_SHICUT, P_WRAP, P_MATRIX, P_SPACE,
     P_LFE, P_XOVER, P_BASS, P_BASSF, P_PUNCH, P_REDIRECT,
-    P_NIGHT, P_COUNT
+    P_NIGHT, P_SUBLOW, P_SUBPOL, P_SUBALIGN, P_COUNT
 };
 
 struct ParamInfo {
@@ -29,7 +33,7 @@ struct ParamInfo {
 };
 
 inline const ParamInfo kParams[P_COUNT] = {
-    {"master",   "Master level",          "dB",  "output",   -20, 6,   0.5f, 0,   "Level of everything SurroundSwitch plays."},
+    {"master",   "Master level",          "dB",  "output",   -20, 6,   0.5f, 0,   "Level of everything BetterAudioForWindows plays."},
     {"front",    "Front level",           "dB",  "front",    -12, 6,   0.5f, 0,   "Front left/right level. Full mode only (in Fill mode the app's own audio plays the fronts)."},
     {"center",   "Centre level",          "dB",  "centre",   -30, 6,   0.5f, 0,   "Level of the dialogue/centre channel. -30 dB turns the centre off and keeps voices in the fronts."},
     {"focus",    "Centre focus",          "%",   "centre",   0,   100, 1,    55,  "Higher = only clearly centred sounds (voices) go to the centre. Lower = a wider centre image."},
@@ -40,37 +44,42 @@ inline const ParamInfo kParams[P_COUNT] = {
     {"wrap",     "Wrap-around",           "%",   "surround", 0,   100, 1,    0,   "Copies the full front image into the rears for an all-around sound."},
     {"matrix",   "Matrix surround",       "%",   "surround", 0,   100, 1,    100, "Steers out-of-phase (matrix-encoded) content to the rears, Pro Logic style."},
     {"space",    "Hall / room",           "%",   "surround", 0,   100, 1,    15,  "Adds early reflections of a large room to the rears."},
-    {"lfe",      "Subwoofer level",       "dB",  "bass",     -30, 12,  0.5f, 0,   "Level of the derived LFE channel."},
-    {"xover",    "Crossover",             "Hz",  "bass",     40,  200, 5,    80,  "Bass below this goes to the subwoofer (80 Hz is the THX reference; Dolby's LFE channel goes up to 120 Hz)."},
-    {"bass",     "Bass boost",            "dB",  "bass",     0,   12,  0.5f, 2,   "Low-shelf bass lift."},
+    {"lfe",      "Subwoofer level",       "dB",  "bass",     -30, 12,  0.5f, 0,   "Subwoofer level. With small front speakers it carries all the bass below the crossover: set it so low notes sound as loud as the rest."},
+    {"xover",    "Crossover",             "Hz",  "bass",     40,  200, 5,    80,  "Bass below this goes to the subwoofer. 80 Hz is the THX reference for bookshelf speakers; small PC satellites usually need 100-150 Hz. Fill mode stops the subwoofer at 80 Hz."},
+    {"bass",     "Bass boost",            "dB",  "bass",     0,   12,  0.5f, 0,   "Low-shelf bass lift. 0 = flat, as recorded."},
     {"bassf",    "Bass boost corner",     "Hz",  "bass",     40,  160, 5,    80,  "Corner frequency of the bass shelf."},
-    {"punch",    "Punch (55 Hz)",         "dB",  "bass",     0,   8,   0.5f, 1.5f,"Kick-drum / impact emphasis on the subwoofer."},
-    {"redirect", "Small-speaker bass redirect", "", "bass",  0,   1,   1,    0,   "Full mode: removes deep bass from the small satellites and sends it to the subwoofer."},
+    {"punch",    "Punch (55 Hz)",         "dB",  "bass",     0,   8,   0.5f, 0,   "Kick-drum emphasis on the subwoofer. A narrow boost: more than 2 dB tends to sound like one booming note."},
+    {"redirect", "Small front speakers",  "",    "bass",     0,   1,   1,    1,   "Full mode. On (recommended with a subwoofer, as Sony and KEF advise): bass below the crossover moves from every speaker to the subwoofer through matched, in-phase crossovers, so it is never played twice. Off (Large): the fronts keep their bass and the subwoofer adds a copy, louder but boomier."},
     {"night",    "Night mode",            "%",   "output",   0,   100, 1,    0,   "Compresses loud peaks so quiet dialogue and loud effects sit closer together."},
+    {"sublow",   "Subwoofer low limit",   "Hz",  "bass",     15,  60,  1,    25,  "Removes rumble below what the subwoofer can play cleanly (24 dB/octave). Set it near your subwoofer's lowest rated frequency; small PC subwoofers usually stop around 35-40 Hz."},
+    {"subpol",   "Invert subwoofer",      "",    "bass",     0,   1,   1,    0,   "Flips the subwoofer's polarity. Try it if bass around the crossover sounds thin at your seat: the subwoofer and the fronts are cancelling there."},
+    {"subalign", "Subwoofer time alignment", "ms", "bass",   -10, 10,  0.5f, 0,   "Full mode: plays the subwoofer earlier (-) or later (+) than the other speakers, on top of the Room page distances, like the LFE Time Alignment of Sony receivers. Use it if kick drums sound detached from the bass."},
 };
 
 struct Preset { const char* id; const char* name; const char* basis; const char* desc; float v[P_COUNT]; };
 
-//                                      master front centre focus dialog surr sdelay shicut wrap matrix space  lfe xover bass bassf punch redirect night
+//                                      master front centre focus dialog surr sdelay shicut wrap matrix space  lfe xover bass bassf punch redirect night sublow subpol subalign
+// Bass is flat in every preset except Bass Boost, and managed like an AV receiver with small speakers
+// (Sony's recommended setup with a subwoofer): one in-phase crossover, nothing played twice.
 inline const Preset kPresets[] = {
     {"cinema",   "Cinema",      "Dolby Pro Logic II Movie-style matrix decode",
-     "Focused centre dialogue, ambience and matrix surround to the rears with a 7 kHz roll-off and 10 ms delay, 80 Hz crossover.",
-                                        {0,    0,    0,     55,   2,     -2,  10,    7,     0,   100,   15,    0,  80,   2,   80,   1.5f, 0,       0}},
+     "Focused centre dialogue, ambience and matrix surround to the rears with a 7 kHz roll-off and 10 ms delay. Bass below 80 Hz managed to the subwoofer and kept flat.",
+                                        {0,    0,    0,     55,   2,     -2,  10,    7,     0,   100,   15,    0,  80,   0,   80,   0,    1,       0,    25,   0,     0}},
     {"hall",     "Cinema Hall", "Sony DCS / Cinema Studio-style room emulation",
      "Big-room early reflections in the rears and a gentle wrap for a dubbing-stage sense of space.",
-                                        {0,    0,    0,     50,   1.5f,  0,   15,    9,     15,  80,    60,    1,  80,   2,   70,   2,    0,       0}},
+                                        {0,    0,    0,     50,   1.5f,  0,   15,    9,     15,  80,    60,    1,  80,   0,   70,   0,    1,       0,    25,   0,     0}},
     {"bass",     "Bass Boost",  "Harman-style +6 dB bass shelf, 120 Hz Dolby LFE band",
-     "Strong but clean low end: +6 dB shelf at 105 Hz, subwoofer +3 dB up to 120 Hz, punch at 55 Hz, bass redirected off the satellites, 3 dB of headroom.",
-                                        {-3,   0,    -2,    50,   1,     -1,  10,    12,    35,  50,    10,    3,  120,  6,   105,  2.5f, 1,       0}},
+     "Strong but clean low end: +6 dB shelf at 105 Hz, all bass up to 120 Hz managed to the subwoofer, a touch of punch at 55 Hz, rumble below 30 Hz removed, 3 dB of headroom.",
+                                        {-3,   0,    -2,    50,   1,     -1,  10,    12,    35,  50,    10,    0,  120,  6,   105,  1,    1,       0,    30,   0,     0}},
     {"music",    "Music",       "Pro Logic II Music-style (wide centre, panorama)",
      "Wide centre so vocals stay natural, soft rears with some wrap-around, no extra delay.",
-                                        {0,    0,    -3,    30,   0,     -4,  0,     10,    20,  60,    25,    0,  80,   1.5f,90,   0,    0,       0}},
+                                        {0,    0,    -3,    30,   0,     -4,  0,     10,    20,  60,    25,    0,  80,   0,   90,   0,    1,       0,    25,   0,     0}},
     {"dialogue", "Dialogue",    "Dialogue enhancement (anime, TV, YouTube talk)",
      "Strong centre focus and presence lift, quieter rears and sub, light compression.",
-                                        {0,    0,    2,     70,   5,     -6,  10,    7,     0,   60,    0,     -3, 100,  0,   80,   0,    0,       20}},
+                                        {0,    0,    2,     70,   5,     -6,  10,    7,     0,   60,    0,     -3, 100,  0,   80,   0,    1,       20,   25,   0,     0}},
     {"night",    "Night",       "Late-night listening",
      "Heavy compression, clear centre, low subwoofer.",
-                                        {0,    0,    1,     60,   4,     -6,  10,    7,     0,   50,    0,     -8, 80,   0,   80,   0,    0,       80}},
+                                        {0,    0,    1,     60,   4,     -6,  10,    7,     0,   50,    0,     -8, 80,   0,   80,   0,    1,       80,   25,   0,     0}},
 };
 constexpr int kPresetCount = (int)(sizeof(kPresets) / sizeof(kPresets[0]));
 
@@ -156,6 +165,85 @@ struct Delay {
 inline float DbToLin(float db) { return powf(10.f, db / 20.f); }
 
 // ----------------------------------------------------------------------------------------------
+// Room layout and speaker compensation, as AV receivers do it from speaker distances:
+//  * delay: nearer speakers are delayed so every speaker's sound reaches the seat together;
+//  * level: inverse-distance law (-6 dB per doubling), so nearer speakers are turned down.
+// Coordinates are metres: x across the room, y from the front wall (screen) towards the back.
+// Channel order FL FR C LFE RL RR. The subwoofer gets the delay only: its level at the seat is
+// dominated by room modes, not distance, so it is set by ear with the Subwoofer level control.
+// ----------------------------------------------------------------------------------------------
+static const float kSpeedOfSound = 343.f;     // m/s at about 20 C
+static const float kRoomMaxDelayMs = 40.f;    // ~13.7 m of path difference
+
+struct RoomLayout {
+    float w = 4.5f, d = 4.0f;                 // room width / depth
+    float lx = 2.25f, ly = 2.4f;              // listening seat
+    float sx[6] = {}, sy[6] = {};             // speakers
+    bool comp = true;                         // compensation on/off
+    RoomLayout() { Reset(); }
+
+    // Standard layout, ITU-R BS.775: all speakers 1.8 m from the seat, fronts at +-30 deg, centre
+    // at 0, surrounds at +-110; subwoofer front right. Equal distances = no compensation.
+    void Reset() {
+        w = 4.5f; d = 4.0f; lx = 2.25f; ly = 2.4f; comp = true;
+        const float r = 1.8f, ang[6] = {-30, 30, 0, 45, -110, 110};
+        for (int i = 0; i < 6; i++) {
+            float a = ang[i] * (float)kPi / 180.f;
+            sx[i] = lx + r * sinf(a); sy[i] = ly - r * cosf(a);
+        }
+    }
+    void Clamp() {
+        auto cl = [](float v, float a, float b) { return std::isfinite(v) ? std::min(b, std::max(a, v)) : a; };
+        w = cl(w, 2.f, 15.f); d = cl(d, 2.f, 15.f);
+        lx = cl(lx, 0.f, w); ly = cl(ly, 0.f, d);
+        for (int i = 0; i < 6; i++) { sx[i] = cl(sx[i], 0.f, w); sy[i] = cl(sy[i], 0.f, d); }
+    }
+    // "w,d,comp,lx,ly,x0,y0,...,x5,y5" (17 numbers), used by settings.ini and the dashboard API.
+    std::string ToCsv() const {
+        char b[512]; int n = snprintf(b, sizeof b, "%.2f,%.2f,%d,%.2f,%.2f", w, d, comp ? 1 : 0, lx, ly);
+        for (int i = 0; i < 6; i++) n += snprintf(b + n, sizeof b - n, ",%.2f,%.2f", sx[i], sy[i]);
+        return b;
+    }
+    bool FromCsv(const std::string& s) {
+        float v[17]; int k = 0; const char* p = s.c_str();
+        while (*p && k < 17) { char* e; v[k] = strtof(p, &e); if (e == p) return false; k++; p = e; if (*p == ',') p++; }
+        if (k != 17) return false;
+        RoomLayout r; r.w = v[0]; r.d = v[1]; r.comp = v[2] >= 0.5f; r.lx = v[3]; r.ly = v[4];
+        for (int i = 0; i < 6; i++) { r.sx[i] = v[5 + 2 * i]; r.sy[i] = v[6 + 2 * i]; }
+        r.Clamp(); *this = r; return true;
+    }
+};
+
+struct RoomComp { float dist[6], angle[6], delayMs[6], gainDb[6]; };
+
+// fill = true: the app plays FL/FR itself, so nothing can be delayed relative to them (and our
+// channels already arrive 50-70 ms late); only the levels of what BetterAudioForWindows adds are matched,
+// relative to the average front distance (limited to -12..+6 dB).
+// fill = false: all six channels are ours; delays align everything to the farthest speaker and
+// levels are only ever reduced (relative to the farthest main speaker), so nothing can clip.
+inline RoomComp ComputeRoom(const RoomLayout& r, bool fill) {
+    RoomComp c = {};
+    for (int i = 0; i < 6; i++) {
+        float dx = r.sx[i] - r.lx, dy = r.sy[i] - r.ly;
+        c.dist[i] = std::max(0.3f, sqrtf(dx * dx + dy * dy));
+        c.angle[i] = atan2f(dx, -dy) * 180.f / (float)kPi;   // 0 = straight ahead, + = right
+    }
+    if (!r.comp) return c;
+    if (!fill) {
+        float dmax = 0, dmaxMain = 0;
+        for (int i = 0; i < 6; i++) { dmax = std::max(dmax, c.dist[i]); if (i != 3) dmaxMain = std::max(dmaxMain, c.dist[i]); }
+        for (int i = 0; i < 6; i++) {
+            c.delayMs[i] = std::min(kRoomMaxDelayMs, (dmax - c.dist[i]) / kSpeedOfSound * 1000.f);
+            c.gainDb[i] = i == 3 ? 0.f : std::max(-12.f, 20.f * log10f(c.dist[i] / dmaxMain));
+        }
+    } else {
+        float dref = 0.5f * (c.dist[0] + c.dist[1]);
+        for (int i = 2; i < 6; i++) if (i != 3) c.gainDb[i] = std::min(6.f, std::max(-12.f, 20.f * log10f(c.dist[i] / dref)));
+    }
+    return c;
+}
+
+// ----------------------------------------------------------------------------------------------
 // Upmixer: stereo in -> FL FR C LFE RL RR out (interleaved 6ch).
 // fill = true: the original stereo is still playing on the fronts and everything added arrives
 // late, so only voice-free ambience (rears) and deep bass (LFE, <= 80 Hz) are produced; FL/FR and
@@ -196,7 +284,32 @@ public:
         env_ = 0; limG_ = 1; limGL_ = 1; compEnv_ = 0;
         for (int i = 0; i < 6; i++) gCur_[i] = 0;
         bypassCur_ = 0;
+        const int maxRoom = (int)(kRoomMaxDelayMs * fs_ / 1000.f) + 4;
+        roomBase_ = RoomComp{};
+        for (int i = 0; i < 6; i++) { roomDl_[i].init(maxRoom); rdCur_[i] = rdNext_[i] = 0; rxf_[i] = 1.f; rg_[i] = rgT_[i] = 1.f; }
+        for (auto& d : roomDry_) d.init(maxRoom);
+        xfStep_ = 1.f / (0.010f * fs_);
         float p[P_COUNT]; DefaultParams(p); setParams(p, true);
+    }
+
+    // Per-speaker distance compensation (see ComputeRoom). Safe to call while audio runs.
+    void setRoom(const RoomComp& rc) { roomBase_ = rc; applyRoom(); }
+
+    // Room delays plus the subwoofer time alignment (Full mode): a later subwoofer delays it, an
+    // earlier one delays the other five instead.
+    void applyRoom() {
+        const int maxD = (int)(kRoomMaxDelayMs * fs_ / 1000.f);
+        const float align = fill_ ? 0.f : prm_[P_SUBALIGN];
+        for (int ch = 0; ch < 6; ch++) {
+            float ms = roomBase_.delayMs[ch] + (ch == 3 ? std::max(0.f, align) : std::max(0.f, -align));
+            int ds = std::min(maxD, std::max(0, (int)lroundf(ms * fs_ / 1000.f)));
+            if (ds != rdNext_[ch]) {
+                if (rxf_[ch] < 1.f && rxf_[ch] >= 0.5f) rdCur_[ch] = rdNext_[ch];   // keep the dominant tap
+                rdNext_[ch] = ds;
+                rxf_[ch] = ds == rdCur_[ch] ? 1.f : 0.f;
+            }
+            rgT_[ch] = DbToLin(roomBase_.gainDb[ch]);
+        }
     }
 
     int latency() const { return N; }
@@ -208,7 +321,10 @@ public:
         memcpy(prm_, p, sizeof(prm_));
         double fs = fs_;
         float xo = prm_[P_XOVER];
-        lfeHp_.highpass(fs, 18, 0.70710678);
+        lfeHp_.highpass(fs, prm_[P_SUBLOW]);   // subsonic: 4th order, keeps small subwoofers clean
+        // the same filter on the fronts keeps them in phase with the subwoofer through the crossover
+        // (on its own it would turn the subwoofer's phase 30-50 degrees at 80 Hz); costs the fronts < 0.1 dB
+        for (int i = 0; i < 2; i++) frontSub_[i].highpass(fs, prm_[P_SUBLOW]);
         // Fill mode: the sub arrives late too, so keep it below voice fundamentals (~85 Hz and up).
         lfeLp_.lowpass(fs, fill_ ? std::min(xo, 80.f) : xo);
         lfeShelf_.lowshelf(fs, prm_[P_BASSF], prm_[P_BASS]);
@@ -235,13 +351,17 @@ public:
         // voice is heard as an echo at any useful level, so Fill adds no centre at all; voices stay
         // in the fronts and only delay-tolerant ambience (rears) and deep bass (sub) are added.
         gTgt_[2] = fill_ ? 0.f : centerLin_ * master;
-        gTgt_[3] = DbToLin(ldb) * master;
+        gTgt_[3] = (prm_[P_SUBPOL] >= 0.5f ? -1.f : 1.f) * DbToLin(ldb) * master;   // polarity flip ramps through zero, no click
+        // Small fronts (Full mode): the subwoofer replaces the bass of both fronts, so it gets their sum
+        // (LR4 low-pass + LR4 high-pass on the fronts add up flat and in phase). Otherwise it adds a copy.
+        lfeSum_ = redirect_ ? 1.f : 0.5f;
         gTgt_[4] = gTgt_[5] = surrLin_ * master;
         night_ = prm_[P_NIGHT] / 100.f;
         compThr_ = -12.f - 18.f * night_;
         compRatio_ = 1.f + 4.f * night_;
         compMakeup_ = std::min(12.f, -compThr_ * (1.f - 1.f / compRatio_) * 0.6f);
         masterLin_ = master;
+        applyRoom();
     }
 
     void setBypass(bool b) { bypass_ = b; }
@@ -261,7 +381,7 @@ public:
 
             // fronts
             if (fill_) { fl = fr = 0; }
-            else if (redirect_) { fl = frontHp_[0].process(fl); fr = frontHp_[1].process(fr); }
+            else if (redirect_) { fl = frontSub_[0].process(frontHp_[0].process(fl)); fr = frontSub_[1].process(frontHp_[1].process(fr)); }
             else if (prm_[P_BASS] > 0.01f) { fl = frontShelf_[0].process(fl); fr = frontShelf_[1].process(fr); }
             // centre
             c = dialog_.process(c);
@@ -279,12 +399,36 @@ public:
             sl = sDelL_.tap(sdelay_); sr = sDelR_.tap(sdelay_);
             sl = rearLp_[0].process(sl); sr = rearLp_[1].process(sr);
             if (redirect_) { sl = rearHp_[0].process(sl); sr = rearHp_[1].process(sr); }
-            // LFE from the (aligned) mono sum
-            float lfe = lfePunch_.process(lfeShelf_.process(lfeLp_.process(lfeHp_.process(0.5f * (oL + oR)))));
+            // LFE. Full mode: from the input aligned with the STFT output, so it stays in phase with the
+            // fronts. Fill mode: straight from the input, which removes the STFT delay (N samples) from
+            // the subwoofer: it already arrives late against the app's own fronts.
+            float lsrc = fill_ ? 0.5f * (L + R) : lfeSum_ * (oL + oR);
+            float lfe = lfePunch_.process(lfeShelf_.process(lfeLp_.process(lfeHp_.process(lsrc))));
 
             float y[6] = {fl, fr, c, lfe, sl, sr};
+            for (int ch = 0; ch < 6; ch++) { gCur_[ch] += (gTgt_[ch] - gCur_[ch]) * smooth; y[ch] *= gCur_[ch]; }
+
+            // room compensation: per-speaker delay and level (crossfaded over 10 ms when a delay
+            // changes, so dragging a speaker never clicks). The A/B "original" path gets the same
+            // front compensation so comparing does not jump in time or level.
+            roomDry_[0].push(oL); roomDry_[1].push(oR);
+            float dryC[2] = {0, 0};
+            for (int ch = 0; ch < 6; ch++) {
+                roomDl_[ch].push(y[ch]);
+                rg_[ch] += (rgT_[ch] - rg_[ch]) * smooth;
+                float a = rxf_[ch];
+                float v = roomDl_[ch].tap(rdCur_[ch]);
+                if (a < 1.f) v = (1.f - a) * v + a * roomDl_[ch].tap(rdNext_[ch]);
+                if (ch < 2) {
+                    float dv = roomDry_[ch].tap(rdCur_[ch]);
+                    if (a < 1.f) dv = (1.f - a) * dv + a * roomDry_[ch].tap(rdNext_[ch]);
+                    dryC[ch] = dv * rg_[ch];
+                }
+                if (a < 1.f) { a += xfStep_; if (a >= 1.f) { a = 1.f; rdCur_[ch] = rdNext_[ch]; } rxf_[ch] = a; }
+                y[ch] = v * rg_[ch];
+            }
             float pk = 0;
-            for (int ch = 0; ch < 6; ch++) { gCur_[ch] += (gTgt_[ch] - gCur_[ch]) * smooth; y[ch] *= gCur_[ch]; pk = std::max(pk, fabsf(y[ch])); }
+            for (int ch = 0; ch < 6; ch++) pk = std::max(pk, fabsf(y[ch]));
 
             // night compressor (linked)
             if (night_ > 0.001f) {
@@ -311,7 +455,7 @@ public:
             float wet = 1.f - bypassCur_, dry = bypassCur_;
             for (int ch = 0; ch < 6; ch++) {
                 float v = y[ch] * (ch == 3 ? limGL_ : limG_) * wet;
-                if (!fill_ && ch < 2) v += dry * (ch == 0 ? oL : oR) * masterLin_;
+                if (!fill_ && ch < 2) v += dry * dryC[ch] * masterLin_;
                 v = std::max(-1.f, std::min(1.f, v));
                 out[6 * i + ch] = v;
             }
@@ -422,10 +566,15 @@ private:
     float centerLin_ = 1, surrLin_ = 1, remC_ = 1, remS_ = 0.7f, gamma_ = 1, wrap_ = 0, matrix_ = 1, space_ = 0, masterLin_ = 1;
     int sdelay_ = 0;
     float gTgt_[6] = {}, gCur_[6] = {};
-    Biquad lfeHp_, lfeShelf_, lfePunch_, frontShelf_[2], rearLp_[2], dialog_, reflLp_, reflHp_;
-    LR4 lfeLp_, frontHp_[2], rearHp_[2], centerHp_;
+    Biquad lfeShelf_, lfePunch_, frontShelf_[2], rearLp_[2], dialog_, reflLp_, reflHp_;
+    LR4 lfeHp_, lfeLp_, frontHp_[2], frontSub_[2], rearHp_[2], centerHp_;
+    RoomComp roomBase_ = {};
+    float lfeSum_ = 0.5f;
     Delay origL_, origR_, sDelL_, sDelR_, refl_;
     int tapL_[6] = {}, tapR_[6] = {}; float tapG_[6] = {};
+    Delay roomDl_[6], roomDry_[2];
+    int rdCur_[6] = {}, rdNext_[6] = {};
+    float rxf_[6] = {1, 1, 1, 1, 1, 1}, rg_[6] = {1, 1, 1, 1, 1, 1}, rgT_[6] = {1, 1, 1, 1, 1, 1}, xfStep_ = 0.002f;
     float night_ = 0, compThr_ = -12, compRatio_ = 1, compMakeup_ = 0, compEnv_ = 0, env_ = 0, limG_ = 1, limGL_ = 1, bypassCur_ = 0;
 };
 

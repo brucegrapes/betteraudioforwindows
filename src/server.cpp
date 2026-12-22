@@ -120,6 +120,8 @@ std::string HttpServer::Command(const std::map<std::string, std::string>& q) {
     else if (op == "test") eng_->SpeakerTest(atoi(get("ch").c_str()));
     else if (op == "target") eng_->SetTarget(U2W(get("id")));
     else if (op == "sink") eng_->SetSink(U2W(get("id")));
+    else if (op == "room") { dsp::RoomLayout r; if (!r.FromCsv(get("v"))) return "bad room layout"; eng_->SetRoom(r); }
+    else if (op == "roomReset") eng_->ResetRoom();
     else if (op == "volumeMixer") ShellExecuteW(nullptr, L"open", L"ms-settings:apps-volume", nullptr, nullptr, SW_SHOWNORMAL);
     else if (op == "soundSettings") ShellExecuteW(nullptr, L"open", L"ms-settings:sound", nullptr, nullptr, SW_SHOWNORMAL);
     else return "unknown command";
@@ -164,7 +166,7 @@ void HttpServer::Handle(SOCKET s) {
     static const struct { const char* path; const wchar_t* file; const char* type; } kStatic[] = {
         {"/", L"index.html", "text/html; charset=utf-8"}, {"/index.html", L"index.html", "text/html; charset=utf-8"},
         {"/app.css", L"app.css", "text/css; charset=utf-8"}, {"/app.js", L"app.js", "text/javascript; charset=utf-8"},
-        {"/icon.svg", L"icon.svg", "image/svg+xml"}};
+        {"/logo-mark.png", L"logo-mark.png", "image/png"}};
     if (method == "GET") {
         for (auto& st : kStatic) if (path == st.path) {
             std::wstring fn = ui_ + L"\\" + st.file;

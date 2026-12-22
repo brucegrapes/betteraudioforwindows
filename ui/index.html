@@ -4,15 +4,15 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta http-equiv="Content-Security-Policy" content="default-src 'self'; style-src 'self'; script-src 'self'; img-src 'self' data:; connect-src 'self'">
-<title>SurroundSwitch</title>
-<link rel="icon" href="icon.svg">
+<title>BetterAudioForWindows</title>
+<link rel="icon" href="logo-mark.png">
 <link rel="stylesheet" href="app.css">
 </head>
 <body>
 <div class="app">
   <nav class="rail" role="tablist" aria-label="Pages">
-    <div class="brand" title="SurroundSwitch">
-      <img src="icon.svg" alt="" width="28" height="28">
+    <div class="brand" title="BetterAudioForWindows">
+      <img src="logo-mark.png" alt="" width="32" height="32">
     </div>
     <button class="rail-btn" role="tab" data-page="live" aria-selected="true" title="Live (Ctrl+1)">
       <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 12h3l2-6 4 12 3-9 2 3h4"/></svg><span>Live</span>
@@ -20,20 +20,23 @@
     <button class="rail-btn" role="tab" data-page="sound" aria-selected="false" title="Sound (Ctrl+2)">
       <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 4v16M12 4v16M19 4v16"/><circle cx="5" cy="14" r="2.2"/><circle cx="12" cy="8" r="2.2"/><circle cx="19" cy="15" r="2.2"/></svg><span>Sound</span>
     </button>
-    <button class="rail-btn" role="tab" data-page="apps" aria-selected="false" title="Apps (Ctrl+3)">
+    <button class="rail-btn" role="tab" data-page="room" aria-selected="false" title="Room (Ctrl+3)">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3.5" y="3.5" width="17" height="17" rx="2"/><path d="M8 7.5h2.5M13.5 7.5H16M8 16.5h.01M16 16.5h.01"/><circle cx="12" cy="13" r="1.8"/></svg><span>Room</span>
+    </button>
+    <button class="rail-btn" role="tab" data-page="apps" aria-selected="false" title="Apps (Ctrl+4)">
       <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3.5" y="3.5" width="7" height="7" rx="1.5"/><rect x="13.5" y="3.5" width="7" height="7" rx="1.5"/><rect x="3.5" y="13.5" width="7" height="7" rx="1.5"/><rect x="13.5" y="13.5" width="7" height="7" rx="1.5"/></svg><span>Apps</span>
     </button>
-    <button class="rail-btn" role="tab" data-page="setup" aria-selected="false" title="Setup (Ctrl+4)">
+    <button class="rail-btn" role="tab" data-page="setup" aria-selected="false" title="Setup (Ctrl+5)">
       <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M12 2.5v3M12 18.5v3M2.5 12h3M18.5 12h3M5.3 5.3l2.1 2.1M16.6 16.6l2.1 2.1M5.3 18.7l2.1-2.1M16.6 7.4l2.1-2.1"/></svg><span>Setup</span>
     </button>
     <div class="rail-spacer"></div>
-    <div class="conn" id="conn" title="Connection to SurroundSwitch"><span class="dot"></span></div>
+    <div class="conn" id="conn" title="Connection to BetterAudioForWindows"><span class="dot"></span></div>
   </nav>
 
   <main class="main">
     <header class="top">
       <div class="title-block">
-        <h1>SurroundSwitch <span class="badge">Beta</span></h1>
+        <h1>BetterAudioForWindows <span class="badge">Beta</span></h1>
         <p class="sub" id="deviceLine">Looking for your 5.1 speakers…</p>
       </div>
       <div class="top-actions">
@@ -66,12 +69,12 @@
         <section class="card room-card">
           <div class="card-head">
             <h2>Your speakers</h2>
-            <span class="hint">Click a speaker to play a 2-second test sound</span>
+            <span class="hint">Click a speaker for a 2-second test sound · arrange them on the Room page</span>
           </div>
-          <svg id="room" viewBox="0 0 420 330" role="img" aria-label="Speaker layout with live levels"></svg>
+          <svg id="room" viewBox="0 0 420 340" role="img" aria-label="Speaker layout with live levels"></svg>
           <div class="legend">
             <span><i class="sw front"></i>Front</span><span><i class="sw center"></i>Centre</span><span><i class="sw lfe"></i>Subwoofer</span><span><i class="sw rear"></i>Rear</span>
-            <span class="legend-note"><i class="sw ours"></i>Inner ring = added by SurroundSwitch</span>
+            <span class="legend-note"><i class="sw ours"></i>Inner ring = added by BetterAudioForWindows</span>
           </div>
         </section>
 
@@ -108,7 +111,43 @@
         <div class="presets" id="presets" role="radiogroup" aria-label="Presets"></div>
       </section>
       <div class="param-grid" id="paramGroups"></div>
-      <p class="footnote">Fill mode: the app keeps playing its own front left/right and SurroundSwitch adds ambience to the rears and deep bass to the subwoofer. Settings marked "Full mode" (front, centre, dialogue, wrap-around, surround delay, bass redirect) do nothing in Fill mode. Full mode: the app is routed to a silent output and SurroundSwitch plays all six channels. See the Apps page.</p>
+      <p class="footnote">Fill mode: the app keeps playing its own front left/right and BetterAudioForWindows adds ambience to the rears and deep bass to the subwoofer. Settings marked "Full mode" (front, centre, dialogue, wrap-around, surround delay, small front speakers, subwoofer time alignment) do nothing in Fill mode. For the most natural bass, use Full mode with Small front speakers: the bass then moves to the subwoofer through one in-phase crossover and arrives in step with the other speakers. Full mode: the app is routed to a silent output and BetterAudioForWindows plays all six channels. See the Apps page.</p>
+    </div>
+
+    <!-- ROOM -->
+    <div class="page" id="page-room" role="tabpanel">
+      <div class="grid-room">
+        <section class="card plan-card">
+          <div class="card-head">
+            <h2>Room plan</h2>
+            <span class="hint">Drag the speakers and your seat · arrow keys move 5 cm, Shift+arrow 25 cm</span>
+          </div>
+          <svg id="plan" role="group" aria-label="Room plan. Drag the speakers and the listening seat to where they are in your room."></svg>
+          <div class="plan-foot">
+            <label class="mini-field"><span>Width</span><input type="number" id="roomW" min="2" max="15" step="0.1" aria-label="Room width in metres"><span class="unit">m</span></label>
+            <label class="mini-field"><span>Depth</span><input type="number" id="roomD" min="2" max="15" step="0.1" aria-label="Room depth in metres"><span class="unit">m</span></label>
+            <span class="plan-legend" title="With compensation on, every speaker sounds as if it stood on this circle"><i class="ring"></i>Compensated circle</span>
+            <button class="btn" id="roomReset" title="Reset to the standard layout (ITU-R BS.775): every speaker 1.8 m from the seat, fronts at 30°, surrounds at 110°">Standard layout</button>
+          </div>
+        </section>
+
+        <section class="card comp-card">
+          <div class="card-head"><h2>Distance compensation</h2></div>
+          <div class="toggle-row">
+            <div><div class="t-label">Compensate for speaker distances</div><div class="t-help">Delay and level per speaker, so every speaker reaches your seat together and equally loud.</div></div>
+            <button class="toggle" id="roomComp" role="switch" aria-checked="true" aria-label="Compensate for speaker distances"><span></span></button>
+          </div>
+          <div class="ctable" role="table" aria-label="Compensation per speaker">
+            <div class="ctr th" role="row">
+              <div role="columnheader">Speaker</div><div role="columnheader" class="num">Distance</div><div role="columnheader" class="num">Angle</div>
+              <div role="columnheader" class="num" title="Full mode">Delay</div><div role="columnheader" class="num" title="Full mode">Level</div><div role="columnheader" class="num" title="Fill mode">Level (Fill)</div>
+            </div>
+            <div id="compRows"></div>
+          </div>
+          <ul class="tips" id="roomTips"></ul>
+        </section>
+      </div>
+      <p class="footnote">This works like the speaker-distance setup of an AV receiver. Sound travels about 2.9 ms per metre. Full mode: nearer speakers are delayed so all six arrive at your seat together, and turned down (−6 dB per halving of distance) to match the farthest, so nothing gets louder. Fill mode: the app plays your front speakers itself and the channels BetterAudioForWindows adds already arrive 50–70 ms late, so only the rear level is matched to the fronts (−12 to +6 dB). The subwoofer gets the delay only, because bass at your seat depends on the room more than on distance: set its level by ear with Subwoofer level on the Sound page. For best results, measure from your head to each speaker.</p>
     </div>
 
     <!-- APPS -->
@@ -131,16 +170,16 @@
       <div class="two-col">
         <section class="card">
           <div class="card-head"><h2>Fill mode <span class="badge subtle">default</span></h2></div>
-          <p class="body">Nothing to set up. The app plays its own front left/right as usual; SurroundSwitch adds room ambience to the rear speakers and deep bass to the subwoofer. Those arrive about 50–70 ms after the fronts (live figure in the overview), which is fine for ambience but would make a voice echo, so in Fill mode voices stay in the fronts and the centre speaker is not used. For voices in the centre speaker, use Full mode.</p>
+          <p class="body">Nothing to set up. The app plays its own front left/right as usual; BetterAudioForWindows adds room ambience to the rear speakers and deep bass to the subwoofer. Those arrive about 50–70 ms after the fronts (live figure in the overview), which is fine for ambience but would make a voice echo, so in Fill mode voices stay in the fronts and the centre speaker is not used. For voices in the centre speaker, use Full mode.</p>
         </section>
         <section class="card">
           <div class="card-head"><h2>Full mode <span class="badge subtle">best quality</span></h2></div>
           <ol class="body steps">
             <li>Open the Windows volume mixer.</li>
             <li>Set the app's output to <b id="sinkName">Steam Streaming Speakers</b> (a silent output).</li>
-            <li>SurroundSwitch now plays all six channels itself, perfectly in step, with full centre extraction.</li>
+            <li>BetterAudioForWindows now plays all six channels itself, perfectly in step, with full centre extraction.</li>
           </ol>
-          <p class="body caution">While SurroundSwitch is closed, an app routed this way is silent. Set it back to Default to undo.</p>
+          <p class="body caution">While BetterAudioForWindows is closed, an app routed this way is silent. Set it back to Default to undo.</p>
           <button class="btn" id="openMixer">Open volume mixer</button>
         </section>
       </div>
@@ -181,7 +220,7 @@
             <li>No drivers, services or audio effects are installed. Your Realtek and Windows drivers are untouched.</li>
             <li>Speaker setup, sample rate, default device and enhancements are never changed.</li>
             <li>Apps are only listened to (Windows' per-app capture) and the extra channels play as one normal stream, like any media player.</li>
-            <li>Quit SurroundSwitch and everything is exactly as before.</li>
+            <li>Quit BetterAudioForWindows and everything is exactly as before.</li>
           </ul>
         </section>
       </div>
