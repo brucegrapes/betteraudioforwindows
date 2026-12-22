@@ -14,7 +14,7 @@ BetterAudioForWindows is that missing piece. It turns the stereo of any app into
 - **speaker-distance compensation** for your room, set by dragging speakers on a floor plan
 - **presets** modelled on Dolby Pro Logic II and Sony's cinema modes, from Cinema to Bass Boost
 
-It switches on per app, automatically or with a hotkey, and its dashboard shows live what every speaker is playing.
+So **YouTube plays in 5.1** on your PC, and so do Crunchyroll, Netflix in the browser and Spotify, with no extension and no special videos (see [YouTube in 5.1](#youtube-in-51)). It switches on per app, automatically or with a hotkey, and its dashboard shows live what every speaker is playing.
 
 The goal is the best sound a multichannel speaker setup can give on Windows, on a par with consoles and TVs. It handles 5.1 today; 7.1 is next on the [roadmap](#roadmap).
 
@@ -31,6 +31,17 @@ It runs entirely in user mode. **No drivers, services or audio effects are insta
 3. Press **Ctrl + Alt + U** at any time to turn upmixing off and on again.
 
 Closing the dashboard window does not stop BetterAudioForWindows. To quit, right-click the tray icon and choose **Exit**.
+
+## YouTube in 5.1
+
+Almost every YouTube video is stereo, and that is what your browser plays on Windows. BetterAudioForWindows turns it into 5.1 in software, so YouTube fills all six speakers. You need no browser extension, no YouTube setting and no special 5.1 videos.
+
+- **Just press play.** In **Auto** mode, Edge, Chrome, Firefox, Brave, Opera and Vivaldi are upmixed as soon as they make sound.
+- **Fill mode** (the default, nothing to set up): rear ambience and subwoofer bass are added straight away. Voices stay in the front speakers.
+- **Full mode** (best quality): dialogue moves to the centre speaker and all six speakers play in step. Set your browser's output to *Steam Streaming Speakers* once (the **Apps** page has a button for it). This applies to every tab of that browser. See [Fill mode and Full mode](#fill-mode-and-full-mode).
+- **Pick a preset** for what you watch: **Cinema** for films and trailers, **Music** for music videos, **Dialogue** for talk videos, podcasts and anime, **Bass Boost** for EDM and action.
+
+The same works for any site that plays in the browser: Crunchyroll, Netflix, Twitch and more.
 
 ## Modes
 
