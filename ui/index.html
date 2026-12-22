@@ -1,0 +1,194 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="dark">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; style-src 'self'; script-src 'self'; img-src 'self' data:; connect-src 'self'">
+<title>SurroundSwitch</title>
+<link rel="icon" href="icon.svg">
+<link rel="stylesheet" href="app.css">
+</head>
+<body>
+<div class="app">
+  <nav class="rail" role="tablist" aria-label="Pages">
+    <div class="brand" title="SurroundSwitch">
+      <img src="icon.svg" alt="" width="28" height="28">
+    </div>
+    <button class="rail-btn" role="tab" data-page="live" aria-selected="true" title="Live (Ctrl+1)">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 12h3l2-6 4 12 3-9 2 3h4"/></svg><span>Live</span>
+    </button>
+    <button class="rail-btn" role="tab" data-page="sound" aria-selected="false" title="Sound (Ctrl+2)">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 4v16M12 4v16M19 4v16"/><circle cx="5" cy="14" r="2.2"/><circle cx="12" cy="8" r="2.2"/><circle cx="19" cy="15" r="2.2"/></svg><span>Sound</span>
+    </button>
+    <button class="rail-btn" role="tab" data-page="apps" aria-selected="false" title="Apps (Ctrl+3)">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3.5" y="3.5" width="7" height="7" rx="1.5"/><rect x="13.5" y="3.5" width="7" height="7" rx="1.5"/><rect x="3.5" y="13.5" width="7" height="7" rx="1.5"/><rect x="13.5" y="13.5" width="7" height="7" rx="1.5"/></svg><span>Apps</span>
+    </button>
+    <button class="rail-btn" role="tab" data-page="setup" aria-selected="false" title="Setup (Ctrl+4)">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M12 2.5v3M12 18.5v3M2.5 12h3M18.5 12h3M5.3 5.3l2.1 2.1M16.6 16.6l2.1 2.1M5.3 18.7l2.1-2.1M16.6 7.4l2.1-2.1"/></svg><span>Setup</span>
+    </button>
+    <div class="rail-spacer"></div>
+    <div class="conn" id="conn" title="Connection to SurroundSwitch"><span class="dot"></span></div>
+  </nav>
+
+  <main class="main">
+    <header class="top">
+      <div class="title-block">
+        <h1>SurroundSwitch <span class="badge">Beta</span></h1>
+        <p class="sub" id="deviceLine">Looking for your 5.1 speakers…</p>
+      </div>
+      <div class="top-actions">
+        <div class="segmented" id="modeSeg" role="radiogroup" aria-label="Upmix mode">
+          <button role="radio" data-mode="0">Off</button>
+          <button role="radio" data-mode="1">Auto</button>
+          <button role="radio" data-mode="2">Always</button>
+        </div>
+        <button class="btn" id="abBtn" title="Hold to hear the original stereo (A/B compare)">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 17l4-10 4 10M5.5 13.5h5M15 7h3.2a2.4 2.4 0 010 4.8H15zm0 4.8h3.8a2.6 2.6 0 010 5.2H15z"/></svg>
+          Hold to compare
+        </button>
+      </div>
+    </header>
+
+    <div class="warnings" id="warnings" role="status"></div>
+
+    <section class="overview" aria-label="Overview">
+      <div class="stat"><div class="stat-label">Mode</div><div class="stat-value" id="ovMode">–</div></div>
+      <div class="stat"><div class="stat-label">Preset</div><div class="stat-value" id="ovPreset">–</div></div>
+      <div class="stat"><div class="stat-label">Apps upmixing</div><div class="stat-value num" id="ovApps">0</div></div>
+      <div class="stat"><div class="stat-label">Output peak</div><div class="stat-value num"><span id="ovPeak">–</span><span class="unit">dBFS</span></div></div>
+      <div class="stat"><div class="stat-label">Rear delay (Fill)</div><div class="stat-value num"><span id="ovLat">–</span><span class="unit">ms</span></div></div>
+      <div class="stat"><div class="stat-label">DSP load</div><div class="stat-value num"><span id="ovCpu">–</span><span class="unit">%</span></div></div>
+    </section>
+
+    <!-- LIVE -->
+    <div class="page active" id="page-live" role="tabpanel">
+      <div class="grid-live">
+        <section class="card room-card">
+          <div class="card-head">
+            <h2>Your speakers</h2>
+            <span class="hint">Click a speaker to play a 2-second test sound</span>
+          </div>
+          <svg id="room" viewBox="0 0 420 330" role="img" aria-label="Speaker layout with live levels"></svg>
+          <div class="legend">
+            <span><i class="sw front"></i>Front</span><span><i class="sw center"></i>Centre</span><span><i class="sw lfe"></i>Subwoofer</span><span><i class="sw rear"></i>Rear</span>
+            <span class="legend-note"><i class="sw ours"></i>Inner ring = added by SurroundSwitch</span>
+          </div>
+        </section>
+
+        <section class="card meters-card">
+          <div class="card-head"><h2>Channel levels</h2><span class="hint">RMS · peak hold</span></div>
+          <div class="meters" id="meters"></div>
+        </section>
+
+        <section class="card spectrum-card">
+          <div class="card-head">
+            <h2>Spectrum</h2>
+            <div class="chips" id="specChips" role="group" aria-label="Channels shown"></div>
+          </div>
+          <canvas id="spectrum" height="230"></canvas>
+        </section>
+
+        <section class="card history-card">
+          <div class="card-head"><h2>Level history</h2><span class="hint">last 30 seconds</span></div>
+          <canvas id="history" height="150"></canvas>
+        </section>
+      </div>
+    </div>
+
+    <!-- SOUND -->
+    <div class="page" id="page-sound" role="tabpanel">
+      <section class="card">
+        <div class="card-head">
+          <h2>Presets</h2>
+          <div class="head-actions">
+            <span class="badge subtle" id="editedBadge" hidden>Edited</span>
+            <button class="btn" id="resetPreset">Reset to preset</button>
+          </div>
+        </div>
+        <div class="presets" id="presets" role="radiogroup" aria-label="Presets"></div>
+      </section>
+      <div class="param-grid" id="paramGroups"></div>
+      <p class="footnote">Fill mode: the app keeps playing its own front left/right, SurroundSwitch adds centre, subwoofer and rears (Front level, Surround delay and bass redirect apply only in Full mode). Full mode: the app is routed to a silent output and SurroundSwitch plays all six channels. See the Apps page.</p>
+    </div>
+
+    <!-- APPS -->
+    <div class="page" id="page-apps" role="tabpanel">
+      <section class="card">
+        <div class="card-head">
+          <h2>Apps playing sound</h2>
+          <input class="search" id="appSearch" type="search" placeholder="Filter apps (Ctrl+F)" aria-label="Filter apps">
+        </div>
+        <div class="table" id="appTable" role="table" aria-label="Apps">
+          <div class="tr th" role="row">
+            <div role="columnheader">App</div><div role="columnheader">Route</div><div role="columnheader">Content</div>
+            <div role="columnheader">Status</div><div role="columnheader" class="num">Level</div><div role="columnheader">Upmix rule</div>
+          </div>
+          <div id="appRows"></div>
+          <div class="empty" id="appEmpty">No app has played sound on your speakers yet. Start a video and it appears here.</div>
+        </div>
+      </section>
+
+      <div class="two-col">
+        <section class="card">
+          <div class="card-head"><h2>Fill mode <span class="badge subtle">default</span></h2></div>
+          <p class="body">Nothing to set up. The app plays its own front left/right as usual; SurroundSwitch adds the centre, subwoofer and rear speakers on top. They arrive about 50–70 ms after the fronts (the live figure is in the overview), which suits ambience; for dialogue in the centre speaker, Full mode is better.</p>
+        </section>
+        <section class="card">
+          <div class="card-head"><h2>Full mode <span class="badge subtle">best quality</span></h2></div>
+          <ol class="body steps">
+            <li>Open the Windows volume mixer.</li>
+            <li>Set the app's output to <b id="sinkName">Steam Streaming Speakers</b> (a silent output).</li>
+            <li>SurroundSwitch now plays all six channels itself, perfectly in step, with full centre extraction.</li>
+          </ol>
+          <p class="body caution">While SurroundSwitch is closed, an app routed this way is silent. Set it back to Default to undo.</p>
+          <button class="btn" id="openMixer">Open volume mixer</button>
+        </section>
+      </div>
+    </div>
+
+    <!-- SETUP -->
+    <div class="page" id="page-setup" role="tabpanel">
+      <div class="two-col">
+        <section class="card">
+          <div class="card-head"><h2>Outputs</h2></div>
+          <label class="field"><span>5.1 speakers</span><select id="targetSel"></select></label>
+          <label class="field"><span>Silent output for Full mode</span><select id="sinkSel"></select></label>
+          <div class="row-btns"><button class="btn" id="openSound">Windows sound settings</button></div>
+        </section>
+        <section class="card">
+          <div class="card-head"><h2>App</h2></div>
+          <div class="toggle-row">
+            <div><div class="t-label">Start with Windows</div><div class="t-help">Runs quietly in the notification area.</div></div>
+            <button class="toggle" id="autostart" role="switch" aria-checked="false" aria-label="Start with Windows"><span></span></button>
+          </div>
+          <div class="kv"><span>Hotkey</span><span><kbd>Ctrl</kbd> <kbd>Alt</kbd> <kbd>U</kbd> turns upmix on/off <span id="hotkeyState" class="t-help"></span></span></div>
+          <div class="kv"><span>Version</span><span id="version" class="num">–</span></div>
+        </section>
+      </div>
+      <div class="two-col">
+        <section class="card">
+          <div class="card-head"><h2>Engine</h2></div>
+          <div class="kv"><span>Output stream</span><span id="enRender">–</span></div>
+          <div class="kv"><span>Speaker monitor</span><span id="enMonitor">–</span></div>
+          <div class="kv"><span>Rear delay, Fill mode</span><span class="num" id="enLatFill">–</span></div>
+          <div class="kv"><span>Picture-to-sound delay, Full mode</span><span class="num" id="enLatFull">–</span></div>
+          <div class="kv"><span>Underruns / resyncs</span><span class="num" id="enX">–</span></div>
+          <div class="kv"><span>Limiter</span><span class="num" id="enLim">–</span></div>
+        </section>
+        <section class="card">
+          <div class="card-head"><h2>Safety</h2></div>
+          <ul class="body checks">
+            <li>No drivers, services or audio effects are installed. Your Realtek and Windows drivers are untouched.</li>
+            <li>Speaker setup, sample rate, default device and enhancements are never changed.</li>
+            <li>Apps are only listened to (Windows' per-app capture) and the extra channels play as one normal stream, like any media player.</li>
+            <li>Quit SurroundSwitch and everything is exactly as before.</li>
+          </ul>
+        </section>
+      </div>
+    </div>
+  </main>
+</div>
+<div class="toast" id="toast" role="status" aria-live="polite"></div>
+<script src="app.js"></script>
+</body>
+</html>

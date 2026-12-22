@@ -1,0 +1,431 @@
+// SurroundSwitch DSP: stereo -> 5.1 frequency-domain upmixer plus bass management,
+// dialogue EQ, room reflections, night compressor and a safety limiter.
+// Header-only so the offline test can include it directly.
+#pragma once
+#include <cmath>
+#include <complex>
+#include <vector>
+#include <cstring>
+#include <algorithm>
+
+namespace dsp {
+
+constexpr double kPi = 3.14159265358979323846;
+using cpx = std::complex<float>;
+
+// ----------------------------------------------------------------------------------------------
+// Parameters
+// ----------------------------------------------------------------------------------------------
+enum ParamId {
+    P_MASTER, P_FRONT, P_CENTER, P_FOCUS, P_DIALOG,
+    P_SURR, P_SDELAY, P_SHICUT, P_WRAP, P_MATRIX, P_SPACE,
+    P_LFE, P_XOVER, P_BASS, P_BASSF, P_PUNCH, P_REDIRECT,
+    P_NIGHT, P_COUNT
+};
+
+struct ParamInfo {
+    const char* id; const char* label; const char* unit; const char* group;
+    float min, max, step, def; const char* help;
+};
+
+inline const ParamInfo kParams[P_COUNT] = {
+    {"master",   "Master level",          "dB",  "output",   -20, 6,   0.5f, 0,   "Level of everything SurroundSwitch plays."},
+    {"front",    "Front level",           "dB",  "front",    -12, 6,   0.5f, 0,   "Front left/right level. Full mode only (in Fill mode the app's own audio plays the fronts)."},
+    {"center",   "Centre level",          "dB",  "centre",   -30, 6,   0.5f, 0,   "Level of the dialogue/centre channel. -30 dB turns the centre off and keeps voices in the fronts."},
+    {"focus",    "Centre focus",          "%",   "centre",   0,   100, 1,    55,  "Higher = only clearly centred sounds (voices) go to the centre. Lower = a wider centre image."},
+    {"dialog",   "Dialogue clarity",      "dB",  "centre",   0,   9,   0.5f, 2,   "Presence lift around 2.8 kHz on the centre channel."},
+    {"surround", "Surround level",        "dB",  "surround", -30, 6,   0.5f, -2,  "Level of the rear speakers."},
+    {"sdelay",   "Surround delay",        "ms",  "surround", 0,   30,  1,    10,  "Extra delay on the rears (Full mode). In Fill mode the rears already arrive about 50-70 ms behind the fronts."},
+    {"shicut",   "Surround high cut",     "kHz", "surround", 3,   20,  0.5f, 7,   "Low-pass on the rears; matrix decoders traditionally roll the rears off at 7 kHz."},
+    {"wrap",     "Wrap-around",           "%",   "surround", 0,   100, 1,    0,   "Copies the full front image into the rears for an all-around sound."},
+    {"matrix",   "Matrix surround",       "%",   "surround", 0,   100, 1,    100, "Steers out-of-phase (matrix-encoded) content to the rears, Pro Logic style."},
+    {"space",    "Hall / room",           "%",   "surround", 0,   100, 1,    15,  "Adds early reflections of a large room to the rears."},
+    {"lfe",      "Subwoofer level",       "dB",  "bass",     -30, 12,  0.5f, 0,   "Level of the derived LFE channel."},
+    {"xover",    "Crossover",             "Hz",  "bass",     40,  200, 5,    80,  "Bass below this goes to the subwoofer (80 Hz is the THX reference; Dolby's LFE channel goes up to 120 Hz)."},
+    {"bass",     "Bass boost",            "dB",  "bass",     0,   12,  0.5f, 2,   "Low-shelf bass lift."},
+    {"bassf",    "Bass boost corner",     "Hz",  "bass",     40,  160, 5,    80,  "Corner frequency of the bass shelf."},
+    {"punch",    "Punch (55 Hz)",         "dB",  "bass",     0,   8,   0.5f, 1.5f,"Kick-drum / impact emphasis on the subwoofer."},
+    {"redirect", "Small-speaker bass redirect", "", "bass",  0,   1,   1,    0,   "Full mode: removes deep bass from the small satellites and sends it to the subwoofer."},
+    {"night",    "Night mode",            "%",   "output",   0,   100, 1,    0,   "Compresses loud peaks so quiet dialogue and loud effects sit closer together."},
+};
+
+struct Preset { const char* id; const char* name; const char* basis; const char* desc; float v[P_COUNT]; };
+
+//                                      master front centre focus dialog surr sdelay shicut wrap matrix space  lfe xover bass bassf punch redirect night
+inline const Preset kPresets[] = {
+    {"cinema",   "Cinema",      "Dolby Pro Logic II Movie-style matrix decode",
+     "Focused centre dialogue, ambience and matrix surround to the rears with a 7 kHz roll-off and 10 ms delay, 80 Hz crossover.",
+                                        {0,    0,    0,     55,   2,     -2,  10,    7,     0,   100,   15,    0,  80,   2,   80,   1.5f, 0,       0}},
+    {"hall",     "Cinema Hall", "Sony DCS / Cinema Studio-style room emulation",
+     "Big-room early reflections in the rears and a gentle wrap for a dubbing-stage sense of space.",
+                                        {0,    0,    0,     50,   1.5f,  0,   15,    9,     15,  80,    60,    1,  80,   2,   70,   2,    0,       0}},
+    {"bass",     "Bass Boost",  "Harman-style +6 dB bass shelf, 120 Hz Dolby LFE band",
+     "Strong but clean low end: +6 dB shelf at 105 Hz, subwoofer +3 dB up to 120 Hz, punch at 55 Hz, bass redirected off the satellites, 3 dB of headroom.",
+                                        {-3,   0,    -2,    50,   1,     -1,  10,    12,    35,  50,    10,    3,  120,  6,   105,  2.5f, 1,       0}},
+    {"music",    "Music",       "Pro Logic II Music-style (wide centre, panorama)",
+     "Wide centre so vocals stay natural, soft rears with some wrap-around, no extra delay.",
+                                        {0,    0,    -3,    30,   0,     -4,  0,     10,    20,  60,    25,    0,  80,   1.5f,90,   0,    0,       0}},
+    {"dialogue", "Dialogue",    "Dialogue enhancement (anime, TV, YouTube talk)",
+     "Strong centre focus and presence lift, quieter rears and sub, light compression.",
+                                        {0,    0,    2,     70,   5,     -6,  10,    7,     0,   60,    0,     -3, 100,  0,   80,   0,    0,       20}},
+    {"night",    "Night",       "Late-night listening",
+     "Heavy compression, clear centre, low subwoofer.",
+                                        {0,    0,    1,     60,   4,     -6,  10,    7,     0,   50,    0,     -8, 80,   0,   80,   0,    0,       80}},
+};
+constexpr int kPresetCount = (int)(sizeof(kPresets) / sizeof(kPresets[0]));
+
+inline const Preset* FindPreset(const char* id) {
+    for (int i = 0; i < kPresetCount; i++) if (!strcmp(kPresets[i].id, id)) return &kPresets[i];
+    return nullptr;
+}
+inline void DefaultParams(float* p) { for (int i = 0; i < P_COUNT; i++) p[i] = kPresets[0].v[i]; }
+inline float ClampParam(int id, float v) { return std::min(kParams[id].max, std::max(kParams[id].min, v)); }
+
+// ----------------------------------------------------------------------------------------------
+// Building blocks
+// ----------------------------------------------------------------------------------------------
+struct FFT {
+    int n = 0, logn = 0;
+    std::vector<cpx> tw; std::vector<int> rev;
+    void init(int N) {
+        n = N; logn = 0; while ((1 << logn) < n) logn++;
+        tw.resize(n / 2);
+        for (int i = 0; i < n / 2; i++) { double a = -2 * kPi * i / n; tw[i] = cpx((float)cos(a), (float)sin(a)); }
+        rev.resize(n);
+        for (int i = 0; i < n; i++) { int r = 0; for (int b = 0; b < logn; b++) if (i & (1 << b)) r |= 1 << (logn - 1 - b); rev[i] = r; }
+    }
+    void run(cpx* x, bool inverse) const {
+        for (int i = 0; i < n; i++) if (i < rev[i]) std::swap(x[i], x[rev[i]]);
+        for (int len = 2; len <= n; len <<= 1) {
+            int half = len >> 1, step = n / len;
+            for (int i = 0; i < n; i += len) {
+                for (int j = 0; j < half; j++) {
+                    cpx w = tw[j * step];
+                    if (inverse) w = cpx(w.real(), -w.imag());
+                    cpx a = x[i + j], b = x[i + j + half];
+                    cpx t(b.real() * w.real() - b.imag() * w.imag(), b.real() * w.imag() + b.imag() * w.real());
+                    x[i + j] = cpx(a.real() + t.real(), a.imag() + t.imag());
+                    x[i + j + half] = cpx(a.real() - t.real(), a.imag() - t.imag());
+                }
+            }
+        }
+    }
+};
+
+struct Biquad {
+    float b0 = 1, b1 = 0, b2 = 0, a1 = 0, a2 = 0, z1 = 0, z2 = 0;
+    void set(double B0, double B1, double B2, double A0, double A1, double A2) {
+        b0 = (float)(B0 / A0); b1 = (float)(B1 / A0); b2 = (float)(B2 / A0); a1 = (float)(A1 / A0); a2 = (float)(A2 / A0);
+    }
+    static double cf(double fs, double f) { return std::min(f, fs * 0.45); }
+    void lowpass(double fs, double f, double q) { double w = 2 * kPi * cf(fs, f) / fs, c = cos(w), al = sin(w) / (2 * q); set((1 - c) / 2, 1 - c, (1 - c) / 2, 1 + al, -2 * c, 1 - al); }
+    void highpass(double fs, double f, double q) { double w = 2 * kPi * cf(fs, f) / fs, c = cos(w), al = sin(w) / (2 * q); set((1 + c) / 2, -(1 + c), (1 + c) / 2, 1 + al, -2 * c, 1 - al); }
+    void peak(double fs, double f, double q, double db) {
+        double A = pow(10, db / 40), w = 2 * kPi * cf(fs, f) / fs, c = cos(w), al = sin(w) / (2 * q);
+        set(1 + al * A, -2 * c, 1 - al * A, 1 + al / A, -2 * c, 1 - al / A);
+    }
+    void lowshelf(double fs, double f, double db) {
+        double A = pow(10, db / 40), w = 2 * kPi * cf(fs, f) / fs, c = cos(w), s = sin(w);
+        double al = s / 2 * sqrt(2.0); // shelf slope S = 1
+        double sa = 2 * sqrt(A) * al;
+        set(A * ((A + 1) - (A - 1) * c + sa), 2 * A * ((A - 1) - (A + 1) * c), A * ((A + 1) - (A - 1) * c - sa),
+            (A + 1) + (A - 1) * c + sa, -2 * ((A - 1) + (A + 1) * c), (A + 1) + (A - 1) * c - sa);
+    }
+    void flat() { b0 = 1; b1 = b2 = a1 = a2 = 0; }
+    inline float process(float x) { float y = b0 * x + z1; z1 = b1 * x - a1 * y + z2; z2 = b2 * x - a2 * y; return y; }
+    void reset() { z1 = z2 = 0; }
+};
+
+// 4th-order Linkwitz-Riley = two cascaded Butterworth sections.
+struct LR4 {
+    Biquad s1, s2;
+    void lowpass(double fs, double f) { s1.lowpass(fs, f, 0.70710678); s2.lowpass(fs, f, 0.70710678); }
+    void highpass(double fs, double f) { s1.highpass(fs, f, 0.70710678); s2.highpass(fs, f, 0.70710678); }
+    inline float process(float x) { return s2.process(s1.process(x)); }
+    void reset() { s1.reset(); s2.reset(); }
+};
+
+struct Delay {
+    std::vector<float> buf; int w = 0;
+    void init(int maxDelay) { buf.assign((size_t)maxDelay + 2, 0.f); w = 0; }
+    inline void push(float x) { buf[w] = x; if (++w >= (int)buf.size()) w = 0; }
+    inline float tap(int d) const { int i = w - 1 - d; while (i < 0) i += (int)buf.size(); return buf[i]; } // tap(0) = newest
+    void clear() { std::fill(buf.begin(), buf.end(), 0.f); }
+};
+
+inline float DbToLin(float db) { return powf(10.f, db / 20.f); }
+
+// ----------------------------------------------------------------------------------------------
+// Upmixer: stereo in -> FL FR C LFE RL RR out (interleaved 6ch).
+// fill = true: the original stereo is still playing on the fronts, so FL/FR are left silent and
+// only the centre, LFE and rears are produced (centre trimmed by 9 dB).
+// ----------------------------------------------------------------------------------------------
+class Upmixer {
+public:
+    void init(int fs, int fftSize, bool fillMode) {
+        fs_ = fs; N = fftSize; H = N / 4; fill_ = fillMode;
+        fft_.init(N);
+        win_.resize(N);
+        for (int i = 0; i < N; i++) win_[i] = (float)sqrt(0.5 * (1 - cos(2 * kPi * i / N)));
+        inL_.assign(N, 0); inR_.assign(N, 0);
+        for (auto& a : acc_) a.assign(N, 0);
+        for (auto& r : ready_) r.assign(H, 0);
+        Z_.assign(N, cpx()); P_.assign(N, cpx());
+        int nb = N / 2 + 1;
+        sLL_.assign(nb, 0); sRR_.assign(nb, 0); sLR_.assign(nb, cpx());
+        XL_.assign(nb, cpx()); XR_.assign(nb, cpx());
+        cLL_.assign(nb + 1, 0); cRR_.assign(nb + 1, 0); cRe_.assign(nb + 1, 0); cIm_.assign(nb + 1, 0);
+        for (auto& s : spec_) s.assign(nb, cpx());
+        rampC_.resize(nb); rampA_.resize(nb);
+        for (int k = 0; k < nb; k++) {
+            float f = (float)k * fs_ / N;
+            rampC_[k] = std::min(1.f, std::max(0.f, (f - 90.f) / 90.f));
+            rampA_[k] = std::min(1.f, std::max(0.f, (f - 80.f) / 120.f));
+        }
+        alpha_ = (float)exp(-(double)H / (fs_ * 0.03));
+        pos_ = 0;
+        origL_.init(N + 4); origR_.init(N + 4);
+        sDelL_.init(fs_ * 32 / 1000 + 4); sDelR_.init(fs_ * 32 / 1000 + 4);
+        refl_.init(fs_ * 80 / 1000 + 4);
+        const float tl[6] = {11.3f, 17.9f, 23.5f, 31.7f, 41.2f, 53.9f}, tr[6] = {12.7f, 19.4f, 26.1f, 29.3f, 44.8f, 58.6f};
+        const float tg[6] = {0.45f, 0.38f, 0.32f, 0.26f, 0.20f, 0.14f};
+        for (int i = 0; i < 6; i++) { tapL_[i] = (int)(tl[i] * fs_ / 1000); tapR_[i] = (int)(tr[i] * fs_ / 1000); tapG_[i] = tg[i]; }
+        reflLp_.lowpass(fs_, 5000, 0.707);
+        reflHp_.highpass(fs_, 150, 0.707);
+        env_ = 0; limG_ = 1; limGL_ = 1; compEnv_ = 0;
+        for (int i = 0; i < 6; i++) gCur_[i] = 0;
+        bypassCur_ = 0;
+        float p[P_COUNT]; DefaultParams(p); setParams(p, true);
+    }
+
+    int latency() const { return N; }
+    bool fill() const { return fill_; }
+
+    void setParams(const float* p, bool force = false) {
+        bool same = !force && memcmp(p, prm_, sizeof(prm_)) == 0;
+        if (same) return;
+        memcpy(prm_, p, sizeof(prm_));
+        double fs = fs_;
+        float xo = prm_[P_XOVER];
+        lfeHp_.highpass(fs, 18, 0.70710678);
+        lfeLp_.lowpass(fs, xo);
+        lfeShelf_.lowshelf(fs, prm_[P_BASSF], prm_[P_BASS]);
+        lfePunch_.peak(fs, 55, 1.1, prm_[P_PUNCH]);
+        for (int i = 0; i < 2; i++) { frontShelf_[i].lowshelf(fs, prm_[P_BASSF], prm_[P_BASS]); frontHp_[i].highpass(fs, xo); rearHp_[i].highpass(fs, xo); rearLp_[i].lowpass(fs, prm_[P_SHICUT] * 1000.0, 0.70710678); }
+        centerHp_.highpass(fs, xo);
+        dialog_.peak(fs, 2800, 0.8, prm_[P_DIALOG]);
+        redirect_ = prm_[P_REDIRECT] >= 0.5f && !fill_;
+        float cdb = prm_[P_CENTER] <= -29.9f ? -200.f : prm_[P_CENTER];
+        float sdb = prm_[P_SURR] <= -29.9f ? -200.f : prm_[P_SURR];
+        float ldb = prm_[P_LFE] <= -29.9f ? -200.f : prm_[P_LFE];
+        centerLin_ = DbToLin(cdb);
+        surrLin_ = DbToLin(sdb);
+        remC_ = std::min(1.f, centerLin_);
+        remS_ = std::min(1.f, surrLin_) * 0.7f;
+        gamma_ = 0.5f + 2.5f * prm_[P_FOCUS] / 100.f;
+        wrap_ = prm_[P_WRAP] / 100.f;
+        matrix_ = prm_[P_MATRIX] / 100.f;
+        space_ = prm_[P_SPACE] / 100.f;
+        sdelay_ = fill_ ? 0 : (int)(prm_[P_SDELAY] * fs_ / 1000.f);
+        float master = DbToLin(prm_[P_MASTER]);
+        gTgt_[0] = gTgt_[1] = fill_ ? 0.f : DbToLin(prm_[P_FRONT]) * master;
+        // Fill mode: the centre arrives ~40 ms after the app's own fronts, so keep it 9 dB down
+        // (inside the precedence-effect window) to lift dialogue without audible doubling.
+        gTgt_[2] = centerLin_ * (fill_ ? 0.35f : 1.f) * master;
+        gTgt_[3] = DbToLin(ldb) * master;
+        gTgt_[4] = gTgt_[5] = surrLin_ * master;
+        night_ = prm_[P_NIGHT] / 100.f;
+        compThr_ = -12.f - 18.f * night_;
+        compRatio_ = 1.f + 4.f * night_;
+        compMakeup_ = std::min(12.f, -compThr_ * (1.f - 1.f / compRatio_) * 0.6f);
+        masterLin_ = master;
+    }
+
+    void setBypass(bool b) { bypass_ = b; }
+
+    // in: interleaved stereo (n frames), out: interleaved 6ch (n frames), overwritten.
+    void process(const float* in, float* out, int n) {
+        const float smooth = 0.0015f;
+        const float atkC = expf(-1.f / (0.003f * fs_)), relC = expf(-1.f / (0.25f * fs_));
+        const float limRel = 1.f - expf(-1.f / (0.12f * fs_));
+        for (int i = 0; i < n; i++) {
+            float L = in[2 * i], R = in[2 * i + 1];
+            inL_[N - H + pos_] = L; inR_[N - H + pos_] = R;
+            float fl = ready_[0][pos_], fr = ready_[1][pos_], c = ready_[2][pos_], sl = ready_[3][pos_], sr = ready_[4][pos_];
+            origL_.push(L); origR_.push(R);
+            float oL = origL_.tap(N), oR = origR_.tap(N); // aligned with the STFT output
+            if (++pos_ == H) { frame(); pos_ = 0; }
+
+            // fronts
+            if (fill_) { fl = fr = 0; }
+            else if (redirect_) { fl = frontHp_[0].process(fl); fr = frontHp_[1].process(fr); }
+            else if (prm_[P_BASS] > 0.01f) { fl = frontShelf_[0].process(fl); fr = frontShelf_[1].process(fr); }
+            // centre
+            c = dialog_.process(c);
+            if (redirect_) c = centerHp_.process(c);
+            // rears + room reflections
+            float rs = reflHp_.process(reflLp_.process(0.5f * (oL + oR)));
+            refl_.push(rs);
+            if (space_ > 0.001f) {
+                float al = 0, ar = 0;
+                for (int t = 0; t < 6; t++) { al += tapG_[t] * refl_.tap(tapL_[t]); ar += tapG_[t] * refl_.tap(tapR_[t]); }
+                sl += space_ * 0.6f * al; sr += space_ * 0.6f * ar;
+            }
+            sDelL_.push(sl); sDelR_.push(sr);
+            sl = sDelL_.tap(sdelay_); sr = sDelR_.tap(sdelay_);
+            sl = rearLp_[0].process(sl); sr = rearLp_[1].process(sr);
+            if (redirect_) { sl = rearHp_[0].process(sl); sr = rearHp_[1].process(sr); }
+            // LFE from the (aligned) mono sum
+            float lfe = lfePunch_.process(lfeShelf_.process(lfeLp_.process(lfeHp_.process(0.5f * (oL + oR)))));
+
+            float y[6] = {fl, fr, c, lfe, sl, sr};
+            float pk = 0;
+            for (int ch = 0; ch < 6; ch++) { gCur_[ch] += (gTgt_[ch] - gCur_[ch]) * smooth; y[ch] *= gCur_[ch]; pk = std::max(pk, fabsf(y[ch])); }
+
+            // night compressor (linked)
+            if (night_ > 0.001f) {
+                float lvl = pk;
+                compEnv_ = lvl > compEnv_ ? atkC * compEnv_ + (1 - atkC) * lvl : relC * compEnv_ + (1 - relC) * lvl;
+                float edb = 20.f * log10f(compEnv_ + 1e-9f);
+                float gr = edb > compThr_ ? (compThr_ + (edb - compThr_) / compRatio_) - edb : 0.f;
+                float g = DbToLin(gr + compMakeup_);
+                pk = 0;
+                for (int ch = 0; ch < 6; ch++) { y[ch] *= g; pk = std::max(pk, fabsf(y[ch])); }
+            }
+            // safety limiters (instant attack, 120 ms release, -0.5 dBFS ceiling):
+            // one linked across the five main channels, a separate one for the subwoofer so heavy
+            // bass never ducks dialogue.
+            const float ceil = 0.944f;
+            float pkMain = 0;
+            for (int ch = 0; ch < 6; ch++) if (ch != 3) pkMain = std::max(pkMain, fabsf(y[ch]));
+            float pkLfe = fabsf(y[3]);
+            float need = pkMain * limG_ > ceil ? ceil / pkMain : 1.f;
+            if (need < limG_) limG_ = need; else limG_ += (std::min(1.f, need) - limG_) * limRel;
+            float needL = pkLfe * limGL_ > ceil ? ceil / pkLfe : 1.f;
+            if (needL < limGL_) limGL_ = needL; else limGL_ += (std::min(1.f, needL) - limGL_) * limRel;
+            bypassCur_ += ((bypass_ ? 1.f : 0.f) - bypassCur_) * 0.002f;
+            float wet = 1.f - bypassCur_, dry = bypassCur_;
+            for (int ch = 0; ch < 6; ch++) {
+                float v = y[ch] * (ch == 3 ? limGL_ : limG_) * wet;
+                if (!fill_ && ch < 2) v += dry * (ch == 0 ? oL : oR) * masterLin_;
+                v = std::max(-1.f, std::min(1.f, v));
+                out[6 * i + ch] = v;
+            }
+        }
+    }
+
+    float limiterGain() const { return std::min(limG_, limGL_); }
+
+private:
+    void frame() {
+        for (int i = 0; i < N; i++) Z_[i] = cpx(inL_[i] * win_[i], inR_[i] * win_[i]);
+        fft_.run(Z_.data(), false);
+        const int nb = N / 2 + 1;
+        const float a = alpha_, b = 1.f - alpha_;
+        const float r2 = 0.70710678f;
+        // 1) split the packed FFT into L/R spectra and update the time-smoothed cross spectra
+        for (int k = 0; k < nb; k++) {
+            cpx zk = Z_[k], zn = std::conj(Z_[(N - k) & (N - 1)]);
+            cpx XL(0.5f * (zk.real() + zn.real()), 0.5f * (zk.imag() + zn.imag()));
+            cpx d(zk.real() - zn.real(), zk.imag() - zn.imag());
+            cpx XR(0.5f * d.imag(), -0.5f * d.real()); // (zk - zn) / 2i
+            XL_[k] = XL; XR_[k] = XR;
+            float pL = XL.real() * XL.real() + XL.imag() * XL.imag();
+            float pR = XR.real() * XR.real() + XR.imag() * XR.imag();
+            cpx cr(XL.real() * XR.real() + XL.imag() * XR.imag(), XL.imag() * XR.real() - XL.real() * XR.imag()); // XL * conj(XR)
+            sLL_[k] = a * sLL_[k] + b * pL; sRR_[k] = a * sRR_[k] + b * pR;
+            sLR_[k] = cpx(a * sLR_[k].real() + b * cr.real(), a * sLR_[k].imag() + b * cr.imag());
+        }
+        // 2) prefix sums so the statistics can also be averaged across neighbouring bins
+        cLL_[0] = cRR_[0] = cRe_[0] = cIm_[0] = 0;
+        for (int k = 0; k < nb; k++) {
+            cLL_[k + 1] = cLL_[k] + sLL_[k]; cRR_[k + 1] = cRR_[k] + sRR_[k];
+            cRe_[k + 1] = cRe_[k] + sLR_[k].real(); cIm_[k + 1] = cIm_[k] + sLR_[k].imag();
+        }
+        // 3) masks
+        for (int k = 0; k < nb; k++) {
+            cpx XL = XL_[k], XR = XR_[k];
+            int w = k < 6 ? 0 : (k < 24 ? 1 : 2);
+            int k0 = std::max(0, k - w), k1 = std::min(nb - 1, k + w);
+            double LL = cLL_[k1 + 1] - cLL_[k0], RR = cRR_[k1 + 1] - cRR_[k0];
+            double re = cRe_[k1 + 1] - cRe_[k0], im = cIm_[k1 + 1] - cIm_[k0];
+            double e = LL + RR + 1e-20;
+            double mag = sqrt(re * re + im * im);
+            float coh = (float)std::min(1.0, mag / sqrt(LL * RR + 1e-30));
+            float bal = (float)(2.0 * sqrt(LL * RR) / e);           // 1 = equal energy both sides, 0 = one side silent
+            float simC = (float)std::min(1.0, std::max(0.0, 2.0 * re / e));
+            float simS = (float)std::min(1.0, std::max(0.0, -2.0 * re / e));
+            float wC = powf(simC, gamma_) * rampC_[k];
+            float wS = simS * rampA_[k] * matrix_;
+            float amb = sqrtf(std::max(0.f, 1.f - coh) * bal) * rampA_[k];
+            cpx M((XL.real() + XR.real()) * r2, (XL.imag() + XR.imag()) * r2);
+            float gF = sqrtf(std::max(0.f, 1.f - wC * remC_ - wS * remS_));
+            float gS = std::min(1.f, amb * (1.f - wrap_) + wrap_ + sqrtf(wS));
+            float gC = sqrtf(wC);
+            spec_[0][k] = XL * gF; spec_[1][k] = XR * gF;
+            spec_[2][k] = M * gC;
+            spec_[3][k] = XL * gS; spec_[4][k] = XR * gS;
+        }
+        const float scale = 1.f / (2.f * N);
+        synth(spec_[0], spec_[1], 0, 1, scale);
+        synth(spec_[3], spec_[4], 3, 4, scale);
+        synth(spec_[2], spec_[2], 2, -1, scale);
+        for (int c = 0; c < 5; c++) {
+            memcpy(ready_[c].data(), acc_[c].data(), sizeof(float) * H);
+            memmove(acc_[c].data(), acc_[c].data() + H, sizeof(float) * (N - H));
+            std::fill(acc_[c].begin() + (N - H), acc_[c].end(), 0.f);
+        }
+        memmove(inL_.data(), inL_.data() + H, sizeof(float) * (N - H));
+        memmove(inR_.data(), inR_.data() + H, sizeof(float) * (N - H));
+    }
+
+    // Inverse-transform two real spectra at once (A in the real part, B in the imaginary part).
+    void synth(const std::vector<cpx>& A, const std::vector<cpx>& B, int outA, int outB, float scale) {
+        const int half = N / 2;
+        const bool hasB = outB >= 0;
+        for (int k = 0; k <= half; k++) {
+            cpx a = A[k], bb = hasB ? B[k] : cpx();
+            P_[k] = cpx(a.real() - bb.imag(), a.imag() + bb.real()); // a + i*b
+            if (k > 0 && k < half) P_[N - k] = cpx(a.real() + bb.imag(), -a.imag() + bb.real()); // conj(a) + i*conj(b)
+        }
+        fft_.run(P_.data(), true);
+        float* ya = acc_[outA].data();
+        float* yb = hasB ? acc_[outB].data() : nullptr;
+        for (int i = 0; i < N; i++) {
+            float w = win_[i] * scale;
+            ya[i] += P_[i].real() * w;
+            if (yb) yb[i] += P_[i].imag() * w;
+        }
+    }
+
+    int fs_ = 48000, N = 1024, H = 256, pos_ = 0;
+    bool fill_ = false, redirect_ = false, bypass_ = false;
+    FFT fft_;
+    std::vector<float> win_, inL_, inR_, sLL_, sRR_, rampC_, rampA_;
+    std::vector<float> acc_[5], ready_[5];
+    std::vector<cpx> Z_, P_, sLR_, spec_[5], XL_, XR_;
+    std::vector<double> cLL_, cRR_, cRe_, cIm_;
+    float alpha_ = 0.8f;
+    float prm_[P_COUNT] = {};
+    float centerLin_ = 1, surrLin_ = 1, remC_ = 1, remS_ = 0.7f, gamma_ = 1, wrap_ = 0, matrix_ = 1, space_ = 0, masterLin_ = 1;
+    int sdelay_ = 0;
+    float gTgt_[6] = {}, gCur_[6] = {};
+    Biquad lfeHp_, lfeShelf_, lfePunch_, frontShelf_[2], rearLp_[2], dialog_, reflLp_, reflHp_;
+    LR4 lfeLp_, frontHp_[2], rearHp_[2], centerHp_;
+    Delay origL_, origR_, sDelL_, sDelR_, refl_;
+    int tapL_[6] = {}, tapR_[6] = {}; float tapG_[6] = {};
+    float night_ = 0, compThr_ = -12, compRatio_ = 1, compMakeup_ = 0, compEnv_ = 0, env_ = 0, limG_ = 1, limGL_ = 1, bypassCur_ = 0;
+};
+
+// Pink noise (Paul Kellet's economy filter) for the speaker test.
+struct PinkNoise {
+    float b0 = 0, b1 = 0, b2 = 0; unsigned s = 22222;
+    float next() {
+        s = s * 1664525u + 1013904223u;
+        float w = ((s >> 9) * (1.0f / 8388608.0f)) * 2.f - 1.f;
+        b0 = 0.99765f * b0 + w * 0.0990460f; b1 = 0.96300f * b1 + w * 0.2965164f; b2 = 0.57000f * b2 + w * 1.0526913f;
+        return (b0 + b1 + b2 + w * 0.1848f) * 0.18f;
+    }
+};
+
+} // namespace dsp

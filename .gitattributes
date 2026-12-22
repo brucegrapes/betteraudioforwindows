@@ -1,0 +1,14 @@
+# Normalise text files; Windows scripts keep CRLF so cmd.exe parses them reliably.
+* text=auto
+*.cmd text eol=crlf
+*.bat text eol=crlf
+*.cpp text
+*.h text
+*.html text
+*.css text
+*.js text
+*.svg text
+*.md text
+*.exe binary
+*.png binary
+*.ico binary

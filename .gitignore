@@ -1,0 +1,22 @@
+# Build output
+/build/
+/dist/
+
+# Runtime data written next to the exe (settings, logs, dashboard token, browser profile)
+data/
+
+# MSVC / editor leftovers
+*.obj
+*.pdb
+*.ilk
+*.exp
+*.lib
+*.idb
+.vs/
+.vscode/
+*.user
+*.suo
+
+# OS
+Thumbs.db
+desktop.ini
