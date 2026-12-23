@@ -1,5 +1,6 @@
 // Offline checks for the upmixer: channel steering, alignment, level safety, NaN-free output.
 #include "../src/dsp.h"
+#include "../src/demo.h"
 #include <cstdio>
 #include <random>
 #include <functional>
@@ -7,6 +8,10 @@
 #include <utility>
 
 using namespace dsp;
+static bool gCount = false; static long gAllocs = 0;       // memory requests while gCount is on
+void* operator new(size_t n) { if (gCount) gAllocs++; if (void* p = malloc(n ? n : 1)) return p; throw std::bad_alloc(); }
+void operator delete(void* p) noexcept { free(p); }
+void operator delete(void* p, size_t) noexcept { free(p); }
 static const char* kCh[6] = {"FL", "FR", "C", "LFE", "RL", "RR"};
 static int failures = 0;
 
@@ -43,7 +48,109 @@ static void Print(const char* name, const Result& r) {
 
 static void Check(bool ok, const char* what) { if (!ok) { failures++; printf("   FAIL: %s\n", what); } else printf("   ok:   %s\n", what); }
 
+// ---- surround demo --------------------------------------------------------------------------------
+static std::vector<uint8_t> MakeWav(int tag, int ch, int rate, int bits, const std::vector<uint8_t>& data, long claim = -1) {
+    std::vector<uint8_t> d; auto p16 = [&](uint32_t v) { d.push_back((uint8_t)v); d.push_back((uint8_t)(v >> 8)); }; auto p32 = [&](uint32_t v) { p16(v & 0xffff); p16(v >> 16); }; auto id = [&](const char* s) { d.insert(d.end(), s, s + 4); };
+    id("RIFF"); p32((uint32_t)(36 + data.size())); id("WAVE"); id("fmt "); p32(16); p16(tag); p16(ch); p32(rate); p32(rate * ch * bits / 8); p16(ch * bits / 8); p16(bits); id("data"); p32(claim >= 0 ? (uint32_t)claim : (uint32_t)data.size());
+    d.insert(d.end(), data.begin(), data.end()); return d;
+}
+// MD5 as in every FLAC file: of the samples that went in, so the decoder can be checked without the originals
+static std::vector<uint8_t> Md5(std::vector<uint8_t> d) {
+    static const int R[4][4] = {{7, 12, 17, 22}, {5, 9, 14, 20}, {4, 11, 16, 23}, {6, 10, 15, 21}}; uint32_t h[4] = {0x67452301, 0xefcdab89, 0x98badcfe, 0x10325476}, K[64]; for (int i = 0; i < 64; i++) K[i] = (uint32_t)(int64_t)floor(fabs(sin(i + 1.0)) * 4294967296.0);
+    const uint64_t bits = (uint64_t)d.size() * 8; d.push_back(0x80); while (d.size() % 64 != 56) d.push_back(0); for (int i = 0; i < 8; i++) d.push_back((uint8_t)(bits >> (8 * i)));
+    for (size_t p = 0; p < d.size(); p += 64) {
+        uint32_t m[16], a = h[0], b = h[1], c = h[2], e = h[3]; memcpy(m, &d[p], 64);
+        for (int i = 0; i < 64; i++) { const int q = i / 16; uint32_t f = q == 0 ? (b & c) | (~b & e) : q == 1 ? (e & b) | (~e & c) : q == 2 ? b ^ c ^ e : c ^ (b | ~e); f += a + K[i] + m[(q == 0 ? i : q == 1 ? 5 * i + 1 : q == 2 ? 3 * i + 5 : 7 * i) % 16]; a = e; e = c; c = b; b += _rotl(f, R[q][i % 4]); }
+        h[0] += a; h[1] += b; h[2] += c; h[3] += e;
+    }
+    std::vector<uint8_t> o(16); memcpy(&o[0], h, 16); return o;
+}
+static std::vector<uint8_t> Pcm16(const demo::Wav& w) { std::vector<uint8_t> o; o.reserve(w.s.size() * 2); for (float v : w.s) { const int x = (int)lrintf(v * 32768); o.push_back((uint8_t)x); o.push_back((uint8_t)(x >> 8)); } return o; }
+// a show from score text, every sound being the same given clip
+static std::shared_ptr<demo::Show> MakeShow(const std::string& text, std::vector<float> clip) {
+    auto s = std::make_shared<demo::Show>(); std::string err; s->rate = 48000;
+    if (!demo::ParseScore("score 1\n" + text, s->score, err)) { printf("score: %s\n", err.c_str()); exit(1); }
+    auto& c = s->clips[{"x.wav", 0}]; c = std::move(clip);
+    for (auto* l : {&s->score.objects, &s->score.free}) for (auto& o : *l) { o.clip = &c; if (o.length <= 0) o.length = o.loop ? s->score.length : c.size() / 48000.0; }
+    return s;
+}
+static std::vector<float> Play(demo::Player& p, double secs, int block = 480) { std::vector<float> o, b(6 * block); for (int n = (int)(secs * 48000 / block); n > 0 && !p.finished(); n--) { p.render(b.data(), block); o.insert(o.end(), b.begin(), b.end()); } return o; }
+static double Db(const std::vector<float>& o, int c, double a, double b) { double e = 0; size_t i0 = (size_t)(a * 48000), i1 = std::min(o.size() / 6, (size_t)(b * 48000)); for (size_t i = i0; i < i1; i++) e += (double)o[6 * i + c] * o[6 * i + c]; return 10 * log10(e / std::max<size_t>(1, i1 - i0) + 1e-20); }
+// loudest sample above 5 kHz: clicks and zipper noise show up there, a low tone does not
+static float Clicks(const std::vector<float>& o, double from) { float pk = 0; for (int c = 0; c < 6; c++) { LR4 a, b; a.highpass(48000, 5000); b.highpass(48000, 5000); for (size_t i = 0; i < o.size() / 6; i++) { const float v = b.process(a.process(o[6 * i + c])); if (i > from * 48000) pk = std::max(pk, fabsf(v)); } } return pk; }
+
+static void DemoChecks() {
+    printf("\n-- surround demo --\n");
+    std::mt19937 rng(5); std::vector<RoomLayout> rooms(1);
+    { RoomLayout r; r.w = 6; r.d = 5; r.lx = 1; r.ly = 1; for (int i = 0; i < 6; i++) { r.sx[i] = 1.5f + 0.7f * i; r.sy[i] = 4.5f; } rooms.push_back(r); }                 // everything on one side
+    { RoomLayout r; r.sx[2] = r.sx[0]; r.sy[2] = r.sy[0]; r.sx[4] = r.sx[5] = r.lx; r.sy[4] = r.sy[5] = 3.9f; rooms.push_back(r); }                                          // speakers sharing a direction
+    for (int k = 0; k < 40; k++) { RoomLayout r; std::uniform_real_distribution<float> u(0.1f, 3.9f); r.lx = u(rng); r.ly = u(rng); for (int i = 0; i < 6; i++) { r.sx[i] = u(rng); r.sy[i] = u(rng); } rooms.push_back(r); }
+    {
+        double worst = 0, step = 0; bool finite = true;
+        for (auto& r : rooms) {
+            demo::Panner p; p.set(ComputeRoom(r, false).angle);
+            for (float sp : {0.f, 5.f, 40.f, 120.f, 360.f}) for (float d : {1.f, 0.6f, 0.f, -0.3f, -1.f, 2.f}) { float last[5] = {}; for (int a = -7300; a <= 7300; a += (d == 1 ? 1 : 7)) { float g[5]; p.gains(a * 0.1f, d, sp, g); double e = 0; for (int c = 0; c < 5; c++) { e += g[c] * g[c]; finite &= Finite(g[c]) && g[c] >= 0; if (a > -7300 && d == 1) step = std::max(step, (double)fabsf(g[c] * g[c] - last[c] * last[c])); last[c] = g[c]; } worst = std::max(worst, fabs(e - 1)); } }
+        }
+        printf("panner, %zu rooms: power error up to %.1e, power moves at most %.3f per 0.1 degree\n", rooms.size(), worst, step);
+        Check(finite && worst < 1e-4, "panner keeps constant power at every angle, spread and distance, also in odd rooms");
+        Check(step < 0.06, "gains change without jumps while a sound turns, also where speakers share a direction");
+        demo::Panner p; p.set(ComputeRoom(rooms[0], false).angle); bool own = true; const float at[5] = {-30, 30, 0, -110, 110}; for (int c = 0; c < 5; c++) { float g[5]; p.gains(at[c], 1, 4, g); own &= g[c] * g[c] > 0.98f; }
+        Check(own, "a sound placed on a speaker comes from that speaker");
+    }
+    {
+        std::vector<float> sine(48000 * 4); for (size_t i = 0; i < sine.size(); i++) sine[i] = 0.5f * (float)sin(2 * kPi * 150 * i / 48000);
+        auto s = MakeShow("length 4\nreverb 2 off 5000\nobject a\nfile x.wav\nplay 0\nat 0 0 1 10\nat 2.4 7200 1 10\n", sine);       // more than 8 turns a second
+        demo::Player p(s, rooms[0], 20, false); auto o = Play(p, 5); double e = 0; for (int c = 0; c < 6; c++) e += pow(10, Db(o, c, 0.5, 2) / 10); const float fast = Clicks(o, 0.1);
+        printf("racing sound: power %.2f dB, above 5 kHz %.0f dBFS\n", 10 * log10(e), 20 * log10(fast + 1e-9));
+        Check(fabs(10 * log10(e) + 9.03) < 0.5 && fast < 0.0005f, "a sound racing around the room keeps its level and makes no zipper noise");
+        s = MakeShow("length 4\nreverb 2 off 5000\nobject a\nfile x.wav\nplay 0\nlfe 0\nat 0 -110 1 10\njump 1 30 1 10\njump 2 0 0 0\njump 2.001 170 -1 0 gain=-20\n", sine); demo::Player j(s, rooms[0], 20, false); o = Play(j, 5);
+        printf("jumps: above 5 kHz %.0f dBFS\n", 20 * log10(Clicks(o, 0.1) + 1e-9)); Check(Clicks(o, 0.1) < 0.002f, "a sound jumping to another speaker does not click");
+        demo::Player q(s, rooms[0], 20, false); auto a = Play(q, 0.7); q.stop(); auto b = Play(q, 1); a.insert(a.end(), b.begin(), b.end()); const double len = b.size() / 6 / 48000.0;
+        printf("stop: silent after %.0f ms, above 5 kHz %.0f dBFS\n", len * 1000, 20 * log10(Clicks(a, 0.1) + 1e-9)); Check(q.finished() && len > 0.14 && len < 0.175 && Clicks(a, 0.1) < 0.0005f, "stop fades out within 150 ms without a click");
+        s = MakeShow("length 2\ngain 12\nreverb 2 0 5000\nobject a\nfile x.wav\nplay 0\ngain 24\nlfe 6\nat 0 0 0 360\n", sine); demo::Player l(s, rooms[0], 20, true); o = Play(l, 3); float pk = 0; for (float v : o) pk = std::max(pk, fabsf(v));
+        printf("36 dB too loud: peak %.2f dBFS\n", 20 * log10(pk)); Check(pk <= DbToLin(-3) && pk > 0.5f, "even a far too loud score stays below -3 dBFS");
+        s = MakeShow("length 10\nobject z\nfile x.wav\nplay 0\nat 0 0 1 10\nfree a\nfile x.wav\nfree b\nfile x.wav\n", sine); demo::Player f(s, rooms[0], 20, false, true); f.move(0.94f, -0.34f, 1); o = Play(f, 1); f.move(NAN, 5, 0); f.move(1e30f, -1e30f, 99); auto o2 = Play(f, 1); bool fin = true; for (float v : o2) fin &= Finite(v) != 0;
+        Check(Db(o, 5, 0.5, 1) > Db(o, 1, 0.5, 1) + 10 && Db(o, 5, 0.5, 1) > Db(o, 4, 0.5, 1) + 10 && fin, "\"Your turn\": the sound follows the hand, nonsense positions do no harm");
+    }
+    {   // the delivered demo itself
+        auto s = std::make_shared<demo::Show>(); std::string err; const bool ok = demo::LoadShow(L"demo", 48000, *s, err); if (!ok) printf("demo: %s\n", err.c_str()); Check(ok, "the delivered demo loads"); if (!ok) return;
+        demo::Player p(s, rooms[0], 30, false); std::vector<float> o, b(6 * 480); o.reserve((size_t)(6 * 48000 * (s->score.length + 1))); gAllocs = 0; gCount = true; while (!p.finished()) { p.render(b.data(), 480); gCount = false; o.insert(o.end(), b.begin(), b.end()); gCount = true; } gCount = false;
+        float pk = 0; bool fin = true; for (float v : o) { fin &= Finite(v) != 0; pk = std::max(pk, fabsf(v)); } const double secs = o.size() / 6 / 48000.0;
+        printf("demo: %.1f s, peak %.2f dBFS, %ld allocations while playing\n", secs, 20 * log10(pk), gAllocs); Check(fin && pk <= DbToLin(-3), "demo: no NaN, peak at most -3 dBFS"); Check(gAllocs == 0, "playing never asks for memory"); Check(fabs(secs - s->score.length) < 0.2 && Clicks(std::vector<float>(o.end() - 6 * 480, o.end()), 0.005) < 0.001f, "demo: ends on time and in silence");
+        bool named = true; double firstLfe = 1e9; for (auto& c : s->score.objects) for (auto& k : c.keys) if (k.v[demo::K_LFE] > demo::kOffDb) firstLfe = std::min(firstLfe, c.start);
+        for (auto& c : s->score.speakers) { double own = Db(o, c.ch, c.from, c.from + 1.0), other = -200; for (int k = 0; k < 6; k++) if (k != c.ch) other = std::max(other, Db(o, k, c.from, c.from + 1.0)); printf("  %-3s introduced at %5.2f s: %6.1f dB, next loudest %6.1f dB\n", kCh[c.ch], c.from, own, other); named &= own > other + (c.ch == 3 ? 3 : 5); }
+        Check(s->score.speakers.size() == 6 && named, "each speaker is introduced on its own channel"); Check(Db(o, 3, 0, firstLfe - 0.01) < -150 && Db(o, 3, firstLfe, firstLfe + 3) > -30, "the subwoofer is silent until the score sends something to it");
+        bool sane = true; for (size_t k = 1; k < 8; k++) { demo::Player q(s, rooms[k], 80, true); for (int i = 0; i < 4200 && !q.finished(); i++) { q.render(b.data(), 480); for (float v : b) sane &= Finite(v) && fabsf(v) <= DbToLin(-3); } } Check(sane, "demo: the same limits hold in odd rooms");
+        // damaged scores: whatever happens, no crash; and clear refusals
+        std::vector<uint8_t> raw; demo::ReadAll(L"demo\\score.txt", 1u << 20, raw, err); int good = 0; for (int k = 0; k < 4000; k++) { std::string x(raw.begin(), raw.end()); for (int m = 1 + (int)(rng() % 6); m > 0; m--) { const size_t at = rng() % x.size(); if (rng() & 1) x[at] = (char)(rng() % 256); else x.erase(at, rng() % 40); } demo::Score sc; good += demo::ParseScore(x, sc, err); } printf("4000 damaged scores: %d still valid, the rest refused\n", good); Check(good < 4000, "damaged scores are handled");
+    }
+    {
+        // each is a correct score with one thing wrong
+        const char* good = "score 1\nlength 5\ntext 0 1 small \"hello\"\nobject a\nfile x.wav\nplay 0\nlook comet ff0000\nat 0 FL+1 1 10\njump 1 30 -1 10 gain=-3 lfe=off\n"; std::string err; demo::Score sc0; Check(demo::ParseScore(good, sc0, err), "a correct score is accepted");
+        const char* swaps[][2] = {{"score 1", "score 2"}, {"score 1\n", ""}, {"length 5", "length nan"}, {"length 5", "length 1e9"}, {"length 5\n", ""}, {"object a", "object A"}, {"object a", "object"}, {"x.wav", "..\\x.wav"}, {"x.wav", "../x.wav"}, {"x.wav", "C:x.wav"}, {"x.wav", "x.exe"}, {"x.wav", "x"}, {"x.wav", ".flac"}, {"x.wav", "..\\x.flac"}, {"x.wav", "x.wav.flac"}, {"file x.wav\n", ""}, {"play 0\n", ""}, {"play 0", "play -1"}, {"play 0", "play 0 length=inf"},
+            {"jump 1 ", "jump 0 "}, {"at 0 FL+1 1 10", "at 0 0 9 10"}, {"FL+1", "XL"}, {"FL+1", "FL+1.5"}, {"FL+1", "LFE"}, {"at 0 ", "at b1 "}, {"ff0000", "red"}, {"comet", "Comet"}, {"\"hello\"", "\"hello"}, {"gain=-3", "gain=99"}, {"gain=-3", "size=3"}, {"look", "foo"}, {"hello", "h\xc3\xa9llo"}, {"object a", "object a\nfile x.wav\nplay 0\nat 0 0 1 10\nobject a"}};
+        int refused = 0, n = 0; for (auto& s : swaps) { std::string x = good; x.replace(x.find(s[0]), strlen(s[0]), s[1]); demo::Score sc; err.clear(); const bool ok = demo::ParseScore(x, sc, err); n++; if (!ok && !err.empty()) refused++; else printf("  accepted: %s -> %s\n", s[0], s[1]); } Check(refused == n, "wrong scores are refused with a message (also file names that leave the folder)");
+        demo::Wav w; std::vector<uint8_t> d(4800, 7), f(4800); auto no = [&](std::vector<uint8_t> x) { err.clear(); demo::Wav y; return !demo::ParseWav(x, y, err) && !err.empty(); };
+        bool ok = demo::ParseWav(MakeWav(1, 2, 48000, 16, d), w, err) && w.frames() == 1200 && demo::ParseWav(MakeWav(1, 1, 44100, 24, d), w, err) && w.frames() == 1600 && demo::ParseWav(MakeWav(3, 2, 48000, 32, f), w, err) && w.frames() == 600; Check(ok, "WAV files with 16, 24 and 32 bit are read");
+        auto cut = MakeWav(1, 2, 48000, 16, d); cut.resize(2000); std::vector<uint8_t> nanData(800); for (size_t i = 0; i < 800; i += 4) { const uint32_t q = i % 8 ? 0x7fc00000u : 0x7f800000u; memcpy(&nanData[i], &q, 4); }
+        demo::Wav nw; const bool nanOk = !demo::ParseWav(MakeWav(3, 1, 48000, 32, nanData), nw, err) || std::all_of(nw.s.begin(), nw.s.end(), [](float v) { return Finite(v) != 0; });
+        Check(no({}) && no({'R', 'I', 'F', 'F'}) && no(cut) && no(MakeWav(1, 2, 48000, 8, d)) && no(MakeWav(1, 6, 48000, 16, d)) && no(MakeWav(1, 0, 48000, 16, d)) && no(MakeWav(1, 2, 0, 16, d)) && no(MakeWav(2, 2, 48000, 16, d)) && no(MakeWav(1, 2, 48000, 16, {})) && no(MakeWav(1, 2, 48000, 16, d, 0x7fffffff)) && nanOk, "damaged or unsuitable WAV files are refused with a message");
+        const auto base = MakeWav(3, 2, 48000, 32, f); bool sane = true; for (int k = 0; k < 20000; k++) { auto x = base; for (int m = 1 + (int)(rng() % 4); m > 0; m--) x[rng() % 60] = (uint8_t)rng(); if (rng() % 3 == 0) x.resize(rng() % x.size()); demo::Wav y; if (demo::ParseWav(x, y, err)) sane &= y.ch >= 1 && y.ch <= 2 && y.rate >= 8000 && y.rate <= 96000 && y.s.size() <= x.size(); } Check(sane, "20000 randomly damaged WAV files do no harm");
+        {   // FLAC: the delivered files come out exactly as they went in; damaged ones are refused
+            demo::Score sc; std::vector<uint8_t> raw; demo::ReadAll(L"demo\\score.txt", 1u << 20, raw, err); demo::ParseScore(std::string(raw.begin(), raw.end()), sc, err); std::map<std::string, int> seen; int exact = 0; std::vector<uint8_t> one;
+            for (auto* l : {&sc.objects, &sc.free}) for (auto& o : *l) if (!seen[o.file]++) { demo::Wav y; if (demo::ReadAll(L"demo\\" + std::wstring(o.file.begin(), o.file.end()), demo::kMaxFileBytes, raw, err) && demo::ParseSound(raw, y, err) && !memcmp(&raw[26], &Md5(Pcm16(y))[0], 16)) exact++; else printf("  %s: %s\n", o.file.c_str(), err.empty() ? "samples differ" : err.c_str()); if (o.file == "boom.flac") one = raw; }
+            printf("%d of %zu sounds decoded exactly\n", exact, seen.size()); Check(exact == (int)seen.size() && exact > 30, "every sound of the demo decodes to exactly the samples that were packed");
+            auto bad = [&](std::vector<uint8_t> x) { err.clear(); demo::Wav y; return !demo::ParseSound(x, y, err) && !err.empty(); }; int refused = 0; const int tries = 300; for (int k = 0; k < tries; k++) { auto x = one; x[one.size() / 4 + rng() % (one.size() / 2)] ^= (uint8_t)(1 + rng() % 255); refused += bad(x); }
+            auto half = one; half.resize(one.size() / 2); auto noLen = one; noLen[21] &= 0xf0; noLen[22] = noLen[23] = noLen[24] = noLen[25] = 0; auto surround = one; surround[20] |= 0x0e; Check(refused == tries && bad(half) && bad(noLen) && bad(surround) && bad({'f', 'L', 'a', 'C'}) && bad(std::vector<uint8_t>(one.begin(), one.begin() + 42)), "damaged or unsuitable FLAC files are refused with a message");
+            bool tame = true; for (int k = 0; k < 6000; k++) { auto x = one; for (int m = 1 + (int)(rng() % 8); m > 0; m--) x[rng() % (rng() % 4 ? x.size() : 60)] = (uint8_t)rng(); if (rng() % 4 == 0) x.resize(rng() % x.size()); demo::Wav y; if (demo::ParseFlac(x, y, err, false)) { tame &= y.ch >= 1 && y.ch <= 2 && y.rate >= 8000 && y.rate <= 96000 && y.s.size() <= 2 * demo::kMaxSamples; for (float v : y.s) tame &= fabsf(v) <= 1.f; } } Check(tame, "6000 randomly damaged FLAC files do no harm, also without the checksums");
+        }
+        demo::Show none; Check(!demo::LoadShow(L"no-such-folder", 48000, none, err) && err.find("score.txt") != std::string::npos, "a missing demo folder gives a clear message");
+        std::vector<float> in(44100); for (size_t i = 0; i < in.size(); i++) in[i] = (float)sin(2 * kPi * 997 * i / 44100); auto r = demo::Resample(in, 44100, 48000); double sig = 0, e2 = 0; for (size_t i = 4800; i < 40000; i++) { const double x = sin(2 * kPi * 997 * i / 48000); sig += x * x; e2 += (r[i] - x) * (r[i] - x); } printf("44.1 to 48 kHz: %.0f dB clean\n", 10 * log10(sig / e2)); Check(abs((int)r.size() - 48000) < 4 && sig / e2 > 1e7, "other sample rates are converted cleanly");
+    }
+}
+
 int main() {
+    setvbuf(stdout, nullptr, _IONBF, 0);       // keep the output if a check crashes
     const double tw = 2 * kPi / 48000;
     std::mt19937 rng(7); std::normal_distribution<float> nd(0.f, 0.15f);
 
@@ -390,6 +497,7 @@ int main() {
     }
     { float nan; uint32_t q = 0x7fc00000u; memcpy(&nan, &q, 4); Check(!Finite(nan) && ClampParam(P_XOVER, nan) == 80.f, "a NaN setting falls back to its default"); }
 
+    DemoChecks();
     printf("\n%s (%d failure%s)\n", failures ? "SOME CHECKS FAILED" : "ALL CHECKS PASSED", failures, failures == 1 ? "" : "s");
     return failures ? 1 : 0;
 }

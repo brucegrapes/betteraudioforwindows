@@ -99,6 +99,7 @@ svg { display: block; }
 .sub { margin: 2px 0 0; color: var(--text-3); font-size: 12px; }
 .badge { display: inline-block; vertical-align: 3px; margin-left: 6px; padding: 0 7px; border-radius: 10px; font: 600 11px/18px var(--font); background: var(--accent); color: var(--on-accent); }
 .badge.subtle { background: var(--ctl); color: var(--text-2); border: 1px solid var(--stroke-ctl); vertical-align: 1px; font-weight: 500; }
+.title-block { flex: 1 1 320px; min-width: 0; }
 .top-actions { display: flex; align-items: center; gap: 10px; }
 
 /* buttons */
@@ -167,7 +168,7 @@ button:disabled, input:disabled { opacity: .45; cursor: default; }
 .grid-live { display: grid; gap: 16px; grid-template-columns: minmax(0, 1.15fr) minmax(0, 1fr); grid-template-areas: "room meters" "spec spec" "hist hist"; }
 .room-card { grid-area: room; } .meters-card { grid-area: meters; } .spectrum-card { grid-area: spec; } .history-card { grid-area: hist; }
 .grid-live > .card { margin-top: 0; }
-@media (max-width: 1000px) { .grid-live { grid-template-columns: 1fr; grid-template-areas: "room" "meters" "spec" "hist"; } .overview { grid-template-columns: repeat(6, minmax(0, 1fr)); } .overview .stat { grid-column: span 2; } .overview .stat:nth-child(n+4) { grid-column: span 3; } }
+@media (max-width: 1000px) { .grid-live { grid-template-columns: minmax(0, 1fr); grid-template-areas: "room" "meters" "spec" "hist"; } .overview { grid-template-columns: repeat(6, minmax(0, 1fr)); } .overview .stat { grid-column: span 2; } .overview .stat:nth-child(n+4) { grid-column: span 3; } }
 @media (max-width: 640px) {
   .app { grid-template-columns: 1fr; grid-template-rows: 1fr auto; }
   .rail { grid-row: 2; flex-direction: row; justify-content: space-around; padding: 4px; border-right: 0; border-top: 1px solid var(--stroke); }
@@ -175,6 +176,7 @@ button:disabled, input:disabled { opacity: .45; cursor: default; }
   .rail-btn[aria-selected="true"]::before { left: 50%; top: 0; width: 18px; height: 3px; margin: 0 0 0 -9px; }
   .main { padding: 14px 14px 24px; min-height: 0; }
   .overview .stat, .overview .stat:nth-child(n+4) { grid-column: span 3; } .overview .stat:nth-child(3) { grid-column: span 6; order: 1; }
+  .top-actions { flex-wrap: wrap; } .top-actions .btn { white-space: nowrap; }
   .card-head { flex-wrap: wrap; } .warn { flex-wrap: wrap; } .legend-note { margin-left: 0; }
   .meters { grid-template-columns: 26px repeat(6, 1fr); gap: 6px; }
   .ctable { overflow-x: auto; } .ctr { min-width: 440px; }
@@ -206,7 +208,8 @@ button:disabled, input:disabled { opacity: .45; cursor: default; }
 
 /* room page: draggable plan + compensation table */
 .grid-room { display: grid; gap: 16px; grid-template-columns: minmax(440px, 1.25fr) minmax(380px, 1fr); align-items: start; }
-@media (max-width: 1080px) { .grid-room { grid-template-columns: 1fr; } }
+.grid-room > .card { min-width: 0; }
+@media (max-width: 1080px) { .grid-room { grid-template-columns: minmax(0, 1fr); } }
 #plan { width: 100%; height: min(60vh, 560px); min-height: 360px; touch-action: none; user-select: none; }
 #plan .pfloor { fill: color-mix(in srgb, var(--text) 3%, transparent); stroke: var(--stroke-strong); stroke-width: 2; }
 #plan .g1 { stroke: var(--grid); stroke-width: 1.2; }

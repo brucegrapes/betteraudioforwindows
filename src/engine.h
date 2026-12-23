@@ -1,6 +1,7 @@
 #pragma once
 #include "util.h"
 #include "dsp.h"
+#include "demo.h"
 #include <atomic>
 #include <thread>
 #include <memory>
@@ -55,6 +56,11 @@ public:
     bool SetRule(const std::string& key, int rule);
     void SetBypass(bool b);
     void SpeakerTest(int ch);
+    void SetDemoDir(const std::wstring& dir) { demoDir_ = dir; }
+    std::string DemoStart(bool free);               // surround demo, or its "Your turn" part; empty = started, otherwise what went wrong
+    void DemoStop();                                // short fade
+    void DemoMove(float x, float y, int sel);       // "Your turn": where the sound is (seat = 0,0, ahead = 0,1) and which one
+    std::string DemoJson();                         // the checked score for the visuals, or {"error":...}
     void SetVolume(float v);                        // the Windows volume that is audible now (user action only)
     void SetMute(bool m);
     void SetTarget(const std::wstring& id);
@@ -84,6 +90,9 @@ private:
     void StopWorker(const std::shared_ptr<Worker>& w);
     void EnsureRender(bool want);
     void EnsureMonitor(bool want);
+    std::shared_ptr<const demo::Show> DemoShow(bool reload, std::string& err);
+    void DemoTick(ULONGLONG now);
+    void DemoEnd(int why);
     bool Eligible(const std::string& key);
     void Changed(bool persist);
 
@@ -120,6 +129,17 @@ private:
     std::wstring volDevId_; Microsoft::WRL::ComPtr<IAudioEndpointVolume> vol_;   // control thread only
     std::atomic<int> testCh_{-1};
     std::atomic<ULONGLONG> testUntil_{0};
+
+    // surround demo: loaded on a dashboard thread, played by the render thread through demoLive_
+    std::wstring demoDir_;
+    std::mutex demoLoadM_; std::shared_ptr<const demo::Show> demoShow_; ULONGLONG demoUsed_ = 0;
+    std::mutex dm_; std::unique_ptr<demo::Player> demoPlayer_;                                 // freed only after demoLive_ is null
+    std::atomic<demo::Player*> demoLive_{nullptr};      // the render thread clears it after its last use
+    std::atomic<bool> demoFree_{false}, demoStopping_{false};
+    std::atomic<ULONGLONG> demoStarted_{0}, demoMoved_{0};
+    std::atomic<int> demoRun_{0}, demoWhy_{0};          // runs so far; why the last one ended early (1 = output changed, 2 = could not open it)
+    std::atomic<double> demoT0_{0};                     // clock time (s) at which demo time 0 leaves the speakers, 0 = not playing yet
+    std::atomic<float> demoLenS_{0}, demoLatMs_{0};
 
     // monitor
     std::thread monitor_;

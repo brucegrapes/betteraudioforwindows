@@ -19,6 +19,8 @@ cl /nologo /std:c++17 /EHsc /O2 /fp:fast /W3 /MT /DUNICODE /D_UNICODE /D_CRT_SEC
    /link /SUBSYSTEM:WINDOWS ole32.lib mmdevapi.lib avrt.lib ws2_32.lib bcrypt.lib user32.lib shell32.lib advapi32.lib gdi32.lib uuid.lib || exit /b 1
 if not exist dist\ui mkdir dist\ui
 copy /y ui\*.* dist\ui\ >nul
+if not exist dist\demo mkdir dist\demo
+copy /y demo\*.* dist\demo\ >nul
 rem the old icon was replaced by logo-mark.png
 if exist dist\ui\icon.svg del dist\ui\icon.svg
 rem 0.1.x was built as SurroundSwitch.exe; settings in dist\data carry over to the new exe

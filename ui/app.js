@@ -73,7 +73,8 @@ function catColors() {
     grid: cs.getPropertyValue('--grid').trim(), text3: cs.getPropertyValue('--text-3').trim(), text: cs.getPropertyValue('--text').trim() };
   return colors;
 }
-const chColor = i => catColors()[CH[i].grp];
+const chColor = i => catColors()[CH[i].grp];      // resolved colour, for the canvases
+const chVar = i => `var(--c-${CH[i].grp})`;        // for elements: follows a light/dark switch by itself
 
 // ---------------------------------------------------------------------------------------------
 // pages + keyboard (Ctrl+1..5, Ctrl+Tab, Ctrl+F)
@@ -127,7 +128,7 @@ function buildRoom() {
   const t = svgEl('text', { class: 'val', y: 42 }); t.textContent = 'you'; lg.appendChild(t);
   svg.appendChild(lg); room.listener = lg;
   CH.forEach((c, i) => {
-    const color = chColor(i);
+    const color = chVar(i);
     const g = svgEl('g', { class: 'spk', tabindex: 0, role: 'button', 'aria-label': `${c.name}: play test sound` });
     const defs = svgEl('radialGradient', { id: `glow${i}` });
     defs.appendChild(svgEl('stop', { offset: '0', 'stop-color': color, 'stop-opacity': '0.75' }));
@@ -170,7 +171,8 @@ $('#testAll').addEventListener('click', async e => {
 function speakerTest(i, g) {
   api('test', { ch: i });
   if (g) { g.classList.add('testing'); setTimeout(() => g.classList.remove('testing'), 2000); }
-  toast(`Test sound: ${CH[i].name}`);
+  const e = state && state.engine;
+  toast(e && e.volFollow && (e.mute || e.vol <= 0) ? 'Windows volume is muted, so the test is silent' : `Test sound: ${CH[i].name}`);
 }
 // Live view: each speaker drawn in its real direction from the seat (angle-true, distance
 // compressed so labels never collide); the Room page has the to-scale floor plan.
@@ -233,9 +235,9 @@ function buildPlan() {
   const svg = $('#plan'); svg.textContent = '';
   plan.gridG = svgEl('g'); svg.appendChild(plan.gridG);
   plan.circle = svgEl('circle', { class: 'vcircle', 'clip-path': 'url(#floorClip)' }); svg.appendChild(plan.circle);
-  plan.lines = CH.map((c, i) => { const l = svgEl('line', { class: 'ray', stroke: chColor(i) }); svg.appendChild(l); return l; });
+  plan.lines = CH.map((c, i) => { const l = svgEl('line', { class: 'ray', stroke: chVar(i) }); svg.appendChild(l); return l; });
   plan.spk = CH.map((c, i) => {
-    const color = chColor(i), isSub = i === 3;
+    const color = chVar(i), isSub = i === 3;
     const g = svgEl('g', { class: 'pspk', tabindex: 0, role: 'button', 'aria-label': `${c.name}. Drag to move, arrow keys to nudge, Enter for a test sound.` });
     g.appendChild(svgEl('circle', { class: 'hit', r: 26 }));
     const rot = svgEl('g');
@@ -266,7 +268,7 @@ function buildPlan() {
   const rows = $('#compRows'); rows.textContent = '';
   plan.rows = CH.map((c, i) => {
     const r = el('div', 'ctr'); r.setAttribute('role', 'row');
-    const nm = el('div', 'cname'); const dot = el('i'); dot.style.setProperty('background', chColor(i)); nm.append(dot, document.createTextNode(c.name));
+    const nm = el('div', 'cname'); const dot = el('i'); dot.style.setProperty('background', chVar(i)); nm.append(dot, document.createTextNode(c.name));
     const cells = [el('div', 'num'), el('div', 'num'), el('div', 'num'), el('div', 'num'), el('div', 'num')];
     r.append(nm, ...cells); rows.appendChild(r);
     return cells;
@@ -377,17 +379,17 @@ function renderRoom(local) {
 const meterEls = [];
 function buildMeters() {
   const m = $('#meters'); m.textContent = '';
-  const scale = el('div', 'scale');
+  const scaleCol = el('div', 'meter'), scale = el('div', 'scale');      // same rows as a meter, so the numbers line up with the bars
   [0, -12, -24, -36, -48, -60].forEach(d => { const s = el('span', null, d === 0 ? '0' : String(d)); s.style.setProperty('top', `${(-d / 60) * 100}%`); scale.appendChild(s); });
-  m.appendChild(scale);
+  scaleCol.append(scale, el('div', 'meter-name', '\u00a0'), el('div', 'meter-val', '\u00a0')); m.appendChild(scaleCol);
   CH.forEach((c, i) => {
     const wrap = el('div', 'meter');
     const track = el('div', 'meter-track');
     [-12, -24, -36, -48].forEach(d => { const t = el('div', 'tick'); t.style.setProperty('top', `${(-d / 60) * 100}%`); track.appendChild(t); });
-    const fill = el('div', 'meter-fill'); fill.style.setProperty('background', `linear-gradient(to top, ${hexA(chColor(i), 0.55)}, ${chColor(i)})`);
+    const fill = el('div', 'meter-fill'); fill.style.setProperty('background', `linear-gradient(to top, color-mix(in srgb, ${chVar(i)} 55%, transparent), ${chVar(i)})`);
     const ours = el('div', 'meter-ours'); const peak = el('div', 'meter-peak');
     track.append(fill, ours, peak);
-    const name = el('div', 'meter-name', c.id); name.style.setProperty('color', chColor(i));
+    const name = el('div', 'meter-name', c.id); name.style.setProperty('color', chVar(i));
     const val = el('div', 'meter-val', '–');
     wrap.append(track, name, val);
     m.appendChild(wrap);
@@ -403,7 +405,7 @@ function buildChips() {
   const box = $('#specChips'); box.textContent = '';
   CH.forEach((c, i) => {
     const b = el('button', 'chip'); b.setAttribute('aria-pressed', 'true');
-    const dot = el('i'); dot.style.setProperty('background', chColor(i));
+    const dot = el('i'); dot.style.setProperty('background', chVar(i));
     b.append(dot, document.createTextNode(c.id));
     b.addEventListener('click', () => { specOn[i] = !specOn[i]; b.setAttribute('aria-pressed', String(specOn[i])); });
     box.appendChild(b);
@@ -492,7 +494,7 @@ function frame(now) {
       for (let k = 0; k < m.sp.length; k++) disp.sp[k] = m.sp[k] > disp.sp[k] ? m.sp[k] : Math.max(m.sp[k], disp.sp[k] - 40 * dt);
     }
   }
-  if (page === 'live') {
+  if (page === 'live' && !(window.surroundDemo && surroundDemo.visible)) {      // the demo covers the page
     for (let i = 0; i < 6; i++) {
       const me = meterEls[i]; if (!me) continue;
       me.fill.style.setProperty('transform', `scaleY(${dbFrac(disp.rms[i])})`);
@@ -734,8 +736,10 @@ function renderOverview(pr) {
   const show = up.length ? up : playing;
   $('#ovNow').textContent = show.length ? show[0].name + (show.length > 1 ? ` +${show.length - 1}` : '') : 'Nothing';
   $('#ovNow').title = show.map(a => a.name).join(', ');
-  $('#ovNowSub').textContent = up.length ? (full ? 'Full mode: all six speakers' : 'Fill mode: rears and subwoofer added')
+  $('#ovNowSub').textContent = up.length ? (full ? 'Full mode: all speakers' : 'Fill mode: rears + sub')
     : state.mode === 0 ? 'Upmix is off' : playing.length ? show[0].status : 'Play something to hear it in 5.1';
+  const ab = $('#abBtn');
+  if (!ab.classList.contains('pressed')) { ab.disabled = !up.length; ab.title = up.length ? 'Hold to hear the original stereo (A/B compare)' : 'Works while an app is being upmixed'; }
   const sel = $('#ovPresetSel'), list = allPresets(), sig = JSON.stringify(list.map(p => [p.id, p.name]));
   if (sel.dataset.sig !== sig) { sel.dataset.sig = sig; sel.textContent = ''; list.forEach(p => { const o = el('option', null, p.name); o.value = p.id; sel.appendChild(o); }); }
   if (document.activeElement !== sel || sel.dataset.sent === '1') { sel.value = state.preset; sel.dataset.sent = ''; }
@@ -781,6 +785,7 @@ $('#openSound').addEventListener('click', () => api('soundSettings'));
 // ---------------------------------------------------------------------------------------------
 function onMeters(m) {
   metersMsg = m;
+  if (window.surroundDemo) surroundDemo.onMessage(m);
   const now = performance.now();
   const pk = Math.max(...m.pk);
   if (pk >= outPeakHold || now - outPeakT > 1000) { outPeakHold = pk; outPeakT = now; }

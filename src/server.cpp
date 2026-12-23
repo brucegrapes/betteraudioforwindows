@@ -121,6 +121,9 @@ std::string HttpServer::Command(const std::map<std::string, std::string>& q) {
     else if (op == "rule") { if (!eng_->SetRule(Lower(get("key")), atoi(get("v").c_str()))) return "bad rule"; }
     else if (op == "bypass") eng_->SetBypass(get("v") == "1");
     else if (op == "test") eng_->SpeakerTest(atoi(get("ch").c_str()));
+    else if (op == "demoStart") return eng_->DemoStart(get("free") == "1");
+    else if (op == "demoStop") eng_->DemoStop();
+    else if (op == "demoMove") eng_->DemoMove((float)atof(get("x").c_str()), (float)atof(get("y").c_str()), atoi(get("sel").c_str()));
     else if (op == "volume") eng_->SetVolume((float)atof(get("v").c_str()));
     else if (op == "mute") eng_->SetMute(get("v") == "1");
     else if (op == "target") eng_->SetTarget(U2W(get("id")));
@@ -171,6 +174,7 @@ void HttpServer::Handle(SOCKET s) {
     static const struct { const char* path; const wchar_t* file; const char* type; } kStatic[] = {
         {"/", L"index.html", "text/html; charset=utf-8"}, {"/index.html", L"index.html", "text/html; charset=utf-8"},
         {"/app.css", L"app.css", "text/css; charset=utf-8"}, {"/app.js", L"app.js", "text/javascript; charset=utf-8"},
+        {"/demo.css", L"demo.css", "text/css; charset=utf-8"}, {"/demo.js", L"demo.js", "text/javascript; charset=utf-8"},
         {"/logo-mark.png", L"logo-mark.png", "image/png"}};
     if (method == "GET") {
         for (auto& st : kStatic) if (path == st.path) {
@@ -197,6 +201,7 @@ void HttpServer::Handle(SOCKET s) {
         Reply(s, 200, "OK", "application/json", "{\"state\":" + eng_->StateJson() + ",\"app\":" + (appJson ? appJson() : std::string("{}")) + "}");
         closesocket(s); return;
     }
+    if (method == "GET" && path == "/api/demo") { Reply(s, 200, "OK", "application/json", eng_->DemoJson()); closesocket(s); return; }
     if (method == "POST" && path == "/api/cmd") {
         size_t clen = (size_t)atoi(hdr["content-length"].c_str());
         if (clen > 65536) { Reply(s, 413, "Too Large", "text/plain", ""); closesocket(s); return; }

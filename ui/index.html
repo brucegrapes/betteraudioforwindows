@@ -7,6 +7,7 @@
 <title>BetterAudioForWindows</title>
 <link rel="icon" href="logo-mark.png">
 <link rel="stylesheet" href="app.css">
+<link rel="stylesheet" href="demo.css">
 </head>
 <body>
 <div class="app">
@@ -40,6 +41,10 @@
         <p class="sub" id="deviceLine">Looking for your 5.1 speakers…</p>
       </div>
       <div class="top-actions">
+        <button class="btn accent" id="demoBtn" title="Forty seconds of surround sound, mixed live for your speakers">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7 4.5v15l12-7.5z"/></svg>
+          Demo
+        </button>
         <div class="segmented" id="modeSeg" role="radiogroup" aria-label="Upmix mode">
           <button role="radio" data-mode="0">Off</button>
           <button role="radio" data-mode="1">Auto</button>
@@ -89,7 +94,7 @@
         </section>
 
         <section class="card meters-card">
-          <div class="card-head"><h2>Channel levels</h2><span class="hint">dB · line = recent peak · white bar = added by the app</span></div>
+          <div class="card-head"><h2>Channel levels</h2><span class="hint">dB · line = recent peak · thin bar = added by the app</span></div>
           <div class="meters" id="meters"></div>
         </section>
 
@@ -250,7 +255,31 @@
     </div>
   </main>
 </div>
+<div class="demo" id="demo" role="dialog" aria-modal="true" aria-labelledby="demoTitle" hidden>
+  <canvas id="demoCanvas" aria-hidden="true"></canvas>
+  <div class="demo-tags" id="demoTags" aria-hidden="true"></div>
+  <div class="demo-cap" id="demoCap" aria-live="polite"></div>
+  <div class="demo-brand" id="demoBrand"><img src="logo-mark.png" alt="" width="128" height="128"><strong></strong><span></span></div>
+  <div class="demo-levels" id="demoLevels" aria-hidden="true"></div>
+  <div class="demo-line" aria-hidden="true"><i id="demoProg"></i></div>
+  <div class="demo-free"><p>Drag the sound around you</p><div class="demo-chips" id="demoChips" role="group" aria-label="Sound"></div></div>
+  <div class="demo-panel" id="demoPanel">
+    <h2 id="demoTitle"></h2>
+    <p id="demoLead"></p>
+    <ul class="demo-hints" id="demoHints"></ul>
+    <button class="btn small" id="demoUnmute" type="button" hidden>Unmute</button>
+    <p class="demo-msg" id="demoMsg" role="alert" hidden></p>
+    <div class="demo-go">
+      <button class="btn primary" id="demoStart" type="button"><span></span></button>
+      <button class="btn" id="demoFreeStart" type="button" title="Move one sound around the room with the mouse">Your turn</button>
+    </div>
+    <label class="demo-check"><input type="checkbox" id="demoFull" checked>Full screen</label>
+    <p class="demo-credit" id="demoCredit"></p>
+  </div>
+  <button class="btn demo-stop" id="demoStop" type="button">Close</button>
+</div>
 <div class="toast" id="toast" role="status" aria-live="polite"></div>
 <script src="app.js"></script>
+<script src="demo.js"></script>
 </body>
 </html>

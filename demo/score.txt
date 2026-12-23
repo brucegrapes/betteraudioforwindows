@@ -1,0 +1,504 @@
+# BetterAudioForWindows surround demo: which sound is where, when, how loud.
+# The engine pans the sounds from this file and the dashboard draws them from it.
+#
+# Times are seconds, or beats of the music: b16.5
+#   tempo   <beats per minute> <seconds of beat 0>
+#   reverb  <seconds> <level dB> <damping Hz>
+#   credit  "text"                                   shown on the start and end screen
+#   text    <from> <to> small|big "line" ["second line"]     big = title card with the logo
+#   speaker <from> <to> <FL C FR RR RL LFE>          introduces a speaker by name
+#   object  <id> ["name"]        a sound that moves
+#   free    <id> "name"          a loop for "Your turn", steered with the mouse
+#     file  <name.flac or .wav> [left|right|mix]
+#     play  <from> [offset=s] [length=s] [fadein=s] [fadeout=s] [loop]
+#     gain  <dB>                 main | lfe | room <dB or off>: what goes to the five main speakers,
+#                                the subwoofer (below 120 Hz) and the reverb
+#     look  comet|spark|orb|drum|wave|mist|none <colour>
+#     at    <time> <angle or speaker> <distance> <spread> [gain=dB] [lfe=dB]
+#     jump  the same, but the sound stays where it was until that moment
+# Angle: 0 = ahead, 90 = right, 180 = behind; keeps counting for full turns (FL+1 = front left, one
+# turn later). Distance: 1 = at the speakers, 0 = at the seat, negative = across the seat.
+# Music files are normalised: "gain" takes that back (see make_demo_audio) and adds the mix decision.
+
+score 1
+tempo 104 0.58
+length 40.4
+gain 6
+reverb 2.8 -7 5200
+credit "Music: New Sunrise by nene, CC0"
+
+text 0.9 3.2 small "This is not a video."
+text 3.5 5.6 small "It is being mixed live, for your speakers."
+speaker b9 b11.8 FL
+speaker b12 b14.8 C
+speaker b15 b17.8 FR
+speaker b18 b20.8 RR
+speaker b21 b23.8 RL
+speaker b24 b27.5 LFE
+text b29.5 b34 small "Now all of them."
+text b61.6 b70 big "BetterAudioForWindows" "Your speakers, all of them."
+
+# ---- one small sound, once around the listener, then from speaker to speaker (b0 - b24)
+
+object light "Piano"
+  file piano.flac
+  play b0 length=22.8 fadeout=0.7
+  gain -10.5
+  room -9
+  look comet 9fe3ff
+  at b0    0     1    14 gain=-12
+  at b1.5  45    1    14 gain=-3
+  at b7.5  285   1    14
+  at b9    FL+1  1    6
+  at b11.3 FL+1  1    6
+  at b12   C+1   1    6
+  at b14.3 C+1   1    6
+  at b15   FR+1  1    6
+  at b17.3 FR+1  1    6
+  at b18   RR+1  1    6
+  at b20.2 RR+1  1    6
+  at b21   RL+2  1    6
+  at b23.3 RL+2  1    6
+  at b28   750   1    14 gain=-1
+  at b32   930   1    14 gain=-3
+  at b36   1290  1    14 gain=-5
+  at b39.5 1650  1    14 gain=-6
+
+object chime-fl "Front left"
+  file chimes.flac
+  play b9 length=3.1
+  gain -13
+  room -5
+  look spark 7fdcff
+  at b9 FL 1 4
+object chime-c "Centre"
+  file chimes.flac
+  play b12 offset=3.2 length=3.1
+  gain -13
+  room -5
+  look spark ffd27f
+  at b12 C 1 4
+object chime-fr "Front right"
+  file chimes.flac
+  play b15 offset=6.4 length=3.1
+  gain -13
+  room -5
+  look spark 7fdcff
+  at b15 FR 1 4
+object chime-rr "Rear right"
+  file chimes.flac
+  play b18 offset=9.6 length=3.1
+  gain -13
+  room -5
+  look spark 8ff0b4
+  at b18 RR 1 4
+object chime-rl "Rear left"
+  file chimes.flac
+  play b21 offset=12.8 length=3.1
+  gain -13
+  room -5
+  look spark 8ff0b4
+  at b21 RL 1 4
+
+# each introduced speaker keeps holding its note: together a chord around the room
+object hold-fl
+  file hold-1.flac
+  play b9 length=10.6 fadein=1.2 fadeout=1.6 loop
+  gain -31
+  room -8
+  look mist 7fdcff
+  at b9 FL 1 4
+object hold-c
+  file hold-2.flac
+  play b12 length=8.9 fadein=1.2 fadeout=1.6 loop
+  gain -31
+  room -8
+  look mist ffd27f
+  at b12 C 1 4
+object hold-fr
+  file hold-3.flac
+  play b15 length=7.2 fadein=1.2 fadeout=1.6 loop
+  gain -31
+  room -8
+  look mist 7fdcff
+  at b15 FR 1 4
+object hold-rr
+  file hold-4.flac
+  play b18 length=5.4 fadein=1.2 fadeout=1.6 loop
+  gain -31
+  room -8
+  look mist 8ff0b4
+  at b18 RR 1 4
+object hold-rl
+  file hold-5.flac
+  play b21 length=3.7 fadein=1.2 fadeout=1.6 loop
+  gain -31
+  room -8
+  look mist 8ff0b4
+  at b21 RL 1 4
+
+# ---- build-up: everything starts to move (b24 - b40)
+
+object sub "Subwoofer"
+  file sub.flac
+  play b24
+  gain -13
+  main off
+  lfe 0
+  look wave ff7f9f
+  at b24 45 1 20
+object choir-low-l
+  file a-choir-low.flac left
+  play b24
+  gain -8.7
+  look mist 8a7dff
+  at b24 -100 1.3 60 gain=-13
+  at b32 -140 1   70 gain=-6
+  at b38 -160 1   90 gain=-1
+object choir-low-r
+  file a-choir-low.flac right
+  play b24
+  gain -8.7
+  look mist 8a7dff
+  at b24 100 1.3 60 gain=-13
+  at b32 140 1   70 gain=-6
+  at b38 160 1   90 gain=-1
+object choir-high-l
+  file a-choir-high.flac left
+  play b24
+  gain -13.5
+  look mist c9b4ff
+  at b24 -60  1.2 50 gain=-10
+  at b31 -120 1   60 gain=-3
+object choir-high-r
+  file a-choir-high.flac right
+  play b24
+  gain -13.5
+  look mist c9b4ff
+  at b24 60  1.2 50 gain=-10
+  at b31 120 1   60 gain=-3
+object strings-l "Strings"
+  file a-strings.flac left
+  play b24
+  gain -16
+  look orb ffb35c
+  at b24 -20  1 40 gain=-10
+  at b30 -40  1 40 gain=-3
+  at b38 -160 1 50 gain=1
+object strings-r "Strings"
+  file a-strings.flac right
+  play b24
+  gain -16
+  look orb ffb35c
+  at b24 20  1 40 gain=-10
+  at b30 40  1 40 gain=-3
+  at b38 160 1 50 gain=1
+object horns-l "Horns"
+  file a-horns.flac left
+  play b24
+  gain -17
+  look orb ff8f5c
+  at b24 -45 1.2 40 gain=-9
+  at b38 -35 1   50 gain=0
+object horns-r "Horns"
+  file a-horns.flac right
+  play b24
+  gain -17
+  look orb ff8f5c
+  at b24 45 1.2 40 gain=-9
+  at b38 35 1   50 gain=0
+object bass "Basses"
+  file a-bass.flac
+  play b24
+  gain -13
+  lfe -12
+  look none ff7f9f
+  at b24 0 1 120 gain=-7
+  at b36 0 1 120 gain=0
+object flute "Flute"
+  file a-flute.flac
+  play b32
+  gain -16
+  room -10
+  look comet fff2a8
+  at b32 60   1 14 gain=-4
+  at b34 -60  1 14
+  at b39.6 -660 1 14
+object bells "Bells"
+  file a-bells.flac
+  play b24
+  gain -13
+  room -8
+  look spark ffffff
+  jump b24   FL 1 10
+  jump b30.4 RR 1 10
+  jump b33.4 RL 1 10
+  jump b38.4 FR 1 10
+object whoosh-1
+  file whoosh-1.flac
+  play b28.6
+  gain -15
+  room -8
+  look comet b9c7ff
+  at b28.6 -150 1.6  24
+  at b32.8 -150 -1.6 24
+object roll "Timpani"
+  file a-roll.flac
+  play b37.5
+  gain -7
+  lfe -8
+  look comet ff6f61
+  at b37.5 0   1 20 gain=-5
+  at b39.4 540 1 20 gain=2
+object inhale-l
+  file inhale.flac left
+  play b36.2
+  gain -10
+  look comet e4d8ff
+  at b36.2 -100 1.4 60
+  at b39.4 -20  0.1 120
+object inhale-r
+  file inhale.flac right
+  play b36.2
+  gain -10
+  look comet e4d8ff
+  at b36.2 100 1.4 60
+  at b39.4 20  0.1 120
+
+# ---- the finale: the whole room (b40 - b60)
+
+object boom-1
+  file boom.flac
+  play b40
+  gain -7
+  lfe -3
+  look drum ffffff
+  at b40 0 0 360
+object anvil-l "Anvil"
+  file f-anvil.flac left
+  play b40
+  gain -7.8
+  lfe -6
+  look drum ff9f6b
+  at   b40   FL   1 50
+  jump b42.8 RL   1 40
+  jump b43.6 FL   1 40
+  jump b46.8 RL   1 40
+  jump b47.6 FL   1 40
+  jump b50.8 RL   1 40
+  jump b51.6 FL   1 40
+  jump b54.8 RL   1 40
+  jump b56.8 FL   1 40
+  jump b58.8 RL   1 40
+  jump b59.8 FL   1 60
+object anvil-r "Anvil"
+  file f-anvil.flac right
+  play b40
+  gain -7.8
+  lfe -6
+  look drum ff9f6b
+  at   b40   FR   1 50
+  jump b42.8 RR   1 40
+  jump b43.6 FR   1 40
+  jump b46.8 RR   1 40
+  jump b47.6 FR   1 40
+  jump b50.8 RR   1 40
+  jump b51.6 FR   1 40
+  jump b54.8 RR   1 40
+  jump b56.8 FR   1 40
+  jump b58.8 RR   1 40
+  jump b59.8 FR   1 60
+object timpani "Timpani"
+  file f-timpani.flac
+  play b40
+  gain -3.5
+  lfe -4
+  look drum ff6f61
+  at b40 0   1 160
+  at b50 180 1 120
+  at b60 360 1 180
+object f-choir-l "Choir"
+  file f-choir.flac left
+  play b40
+  gain -8.5
+  look mist c9b4ff
+  at b40 -95 1 110
+  at b60 -120 1 120
+object f-choir-r "Choir"
+  file f-choir.flac right
+  play b40
+  gain -8.5
+  look mist c9b4ff
+  at b40 95 1 110
+  at b60 120 1 120
+object f-strings-l "Strings"
+  file f-strings.flac left
+  play b40
+  gain -9
+  look orb ffb35c
+  at b40 -50 1 80
+  at b60 -40 1 90
+object f-strings-r "Strings"
+  file f-strings.flac right
+  play b40
+  gain -9
+  look orb ffb35c
+  at b40 50 1 80
+  at b60 40 1 90
+object runs-l "Strings"
+  file f-runs.flac left
+  play b40
+  gain -11
+  look comet ffd27f
+  at b40 -90 1 26
+  at b58 720 1 26
+object runs-r "Strings"
+  file f-runs.flac right
+  play b40
+  gain -11
+  look comet ffd27f
+  at b40 90  1 26
+  at b58 900 1 26
+object f-horns-l "Horns"
+  file f-horns.flac left
+  play b40
+  gain -13
+  look orb ff8f5c
+  at b40 -40 1 50
+  at b60 -30 1 60
+object f-horns-r "Horns"
+  file f-horns.flac right
+  play b40
+  gain -13
+  look orb ff8f5c
+  at b40 40 1 50
+  at b60 30 1 60
+object harp-l "Harp"
+  file f-harp.flac left
+  play b40
+  gain -8
+  room -14
+  look comet 8ff0e0
+  at b40 -30   1 12
+  at b52 -1110 1 12
+object harp-r "Harp"
+  file f-harp.flac right
+  play b40
+  gain -8
+  room -14
+  look comet 8ff0e0
+  at b40 30   1 12
+  at b52 1110 1 12
+object f-bells "Bells"
+  file f-bells.flac
+  play b40
+  gain -17
+  room -8
+  look spark ffffff
+  jump b40   C  1 10
+  jump b41.2 RR 1 10
+  jump b42.7 RL 1 10
+  jump b43.7 FL 1 10
+  jump b45.2 FR 1 10
+  jump b46.7 RL 1 10
+  jump b47.7 RR 1 10
+  jump b50.7 FL 1 10
+  jump b51.7 FR 1 10
+  jump b53.7 RR 1 10
+  jump b55.7 RL 1 10
+  jump b59.7 C  1 60
+object f-bass "Basses"
+  file f-bass.flac
+  play b40
+  gain -13
+  lfe -10
+  look none ff7f9f
+  at b40 0 1 120
+object cymbals-l
+  file f-cymbals.flac left
+  play b40
+  gain -13
+  room -14
+  look none ffffff
+  at b40 -90 0.6 140
+object cymbals-r
+  file f-cymbals.flac right
+  play b40
+  gain -13
+  room -14
+  look none ffffff
+  at b40 90 0.6 140
+object whoosh-2
+  file whoosh-2.flac
+  play b50.2
+  gain -13
+  room -8
+  look comet b9c7ff
+  at b50.2 130 1.6  24
+  at b54.4 130 -1.6 24
+object whoosh-3
+  file whoosh-1.flac
+  play b57.6
+  gain -13
+  room -8
+  look comet b9c7ff
+  at b57.6 180 1.8  30
+  at b61.5 180 -1.8 30
+object boom-2
+  file boom.flac
+  play b56
+  gain -11
+  lfe -4
+  look drum ffffff
+  at b56 0 0 360
+object boom-3
+  file boom.flac
+  play b60
+  gain -7
+  lfe -3
+  look drum ffffff
+  at b60 0 0 360
+
+# ---- the small sound comes home (b60 - end)
+
+object home "Piano"
+  file piano.flac
+  play b62 length=4.6 fadein=1.2 fadeout=2.2
+  gain -13
+  room -6
+  look comet 9fe3ff
+  at b62 180 1   14
+  at b66 360 1   14
+object home-1
+  file chimes.flac
+  play b64 length=3.0
+  gain -16
+  room -4
+  look spark 9fe3ff
+  at b64 C 1 30
+object home-2
+  file chimes.flac
+  play b65 offset=6.4 length=2.6
+  gain -18
+  room -4
+  look spark 9fe3ff
+  at b65 C 1 60
+
+# ---- "Your turn"
+
+free harp "Harp"
+  file play-harp.flac
+  gain -13
+  room -10
+  look comet 8ff0e0
+free voices "Voices"
+  file play-voices.flac
+  gain -14
+  room -12
+  look comet c9b4ff
+free drums "Drums"
+  file play-drums.flac
+  gain -10
+  lfe -4
+  room -16
+  look comet ff9f6b

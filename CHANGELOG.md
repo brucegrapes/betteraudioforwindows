@@ -4,6 +4,27 @@ All notable changes to BetterAudioForWindows (called SurroundSwitch up to 0.1.1)
 
 ## [Unreleased]
 
+## [0.4.0-beta] - 2026-12-23
+
+### Added
+- **Surround demo**: 40 seconds of music mixed live for your speakers and your room, with visuals that follow the sound. It introduces each speaker by name, so it also checks the wiring. Afterwards **Your turn** lets you drag a harp, voices or drums around the room. Start it with **Demo** at the top of the dashboard.
+- Volume control with mute in the dashboard. It sets the same Windows volume as your keyboard's volume keys.
+- The top strip now shows what is playing and in which mode, and has a preset picker on every page.
+- **Test all speakers** plays the test sound on each speaker in turn, to check the wiring.
+- A notice on the Sound page, with dimmed settings, when the playing app uses Fill mode and those settings have no effect.
+- Warnings have a button to the Windows sound settings. The Full mode card says which apps are set up.
+
+### Changed
+- Rarely needed sound settings moved under **More settings**; help texts are shorter.
+- The dashboard remembers the last page and works in narrow windows.
+- *Hold to compare* is available only while an app is being upmixed.
+- The processing load moved from the top strip to the Setup page.
+
+### Fixed
+- The scale beside the level meters did not line up with the bars.
+- Test sounds ignored the Windows volume in Full mode, so they could be much louder than the music.
+- Speaker colours were wrong after a light/dark switch while the dashboard was open.
+
 ## [0.3.0-beta] - 2026-12-22
 
 ### Added

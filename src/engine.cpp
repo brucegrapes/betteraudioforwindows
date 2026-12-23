@@ -172,6 +172,8 @@ static std::string FriendlyName(const std::string& k) {
     return s;
 }
 
+static double ClockSeconds() { LARGE_INTEGER c, f; QueryPerformanceCounter(&c); QueryPerformanceFrequency(&f); return (double)c.QuadPart / f.QuadPart; }
+
 static float ToDb(float lin) { return lin > 1e-6f ? 20.f * log10f(lin) : -120.f; }
 
 class ActivateHandler : public Microsoft::WRL::RuntimeClass<Microsoft::WRL::RuntimeClassFlags<Microsoft::WRL::ClassicCom>, Microsoft::WRL::FtmBase, IActivateAudioInterfaceCompletionHandler> {
@@ -371,11 +373,105 @@ bool Engine::SetRule(const std::string& key, int rule) {
 void Engine::SetBypass(bool b) { bypass_ = b; Changed(false); }
 void Engine::SetViewers(int n) {
     // Last dashboard gone: a compare button held at that moment would never be released.
-    if (viewers_.exchange(n) > 0 && n == 0 && bypass_) SetBypass(false);
+    if (viewers_.exchange(n) > 0 && n == 0) { if (bypass_) SetBypass(false); DemoStop(); }
 }
 void Engine::SpeakerTest(int ch) {
     if (ch < 0 || ch > 5) { testCh_ = -1; testUntil_ = 0; return; }
+    if (demoLive_.load()) return;
     testCh_ = ch; testUntil_ = GetTickCount64() + 2000;
+}
+
+// ------------------------------------------------------------------------------------------------
+// Surround demo. The files are read and converted here, on the calling dashboard thread; the render
+// thread only gets a finished player. The rest of our output is faded out while the demo plays.
+// ------------------------------------------------------------------------------------------------
+std::shared_ptr<const demo::Show> Engine::DemoShow(bool reload, std::string& err) {
+    std::lock_guard<std::mutex> lk(demoLoadM_);
+    if (reload || !demoShow_) {
+        auto sh = std::make_shared<demo::Show>(); ULONGLONG t0 = GetTickCount64();
+        demoShow_.reset();
+        if (!demo::LoadShow(demoDir_, kRate, *sh, err)) { Log("demo: %s", err.c_str()); return nullptr; }
+        Log("demo: loaded %zu objects, %zu sounds in %llu ms", sh->score.objects.size(), sh->clips.size(), GetTickCount64() - t0);
+        demoShow_ = sh;
+    }
+    demoUsed_ = GetTickCount64();
+    return demoShow_;
+}
+std::string Engine::DemoStart(bool free) {
+    std::string err; auto show = DemoShow(false, err);
+    if (!show) return err;
+    if (free && show->score.free.empty()) return "This demo has no sounds to move";
+    Settings s; { std::lock_guard<std::mutex> lk(sm_); if (!haveTarget_) return "No 5.1 output was found"; s = s_; }
+    auto p = std::make_unique<demo::Player>(show, s.room, s.params[P_SUBLOW], s.params[P_SUBPOL] >= 0.5f, free);
+    for (int i = 0; i < 60; i++) {          // a previous run may still be fading out
+        {
+            std::lock_guard<std::mutex> lk(dm_);
+            if (!demoLive_.load()) {
+                ULONGLONG now = GetTickCount64();
+                if (testUntil_ > now + 50) testUntil_ = now + 50;      // a running speaker test ends with its own fade
+                demoPlayer_ = std::move(p); demoStarted_ = now; demoMoved_ = now; demoFree_ = free; demoStopping_ = false;
+                demoT0_ = 0; demoWhy_ = 0; demoLenS_ = free ? 0.f : (float)show->score.length; demoRun_++;
+                demoLive_ = demoPlayer_.get();
+                Log("demo: %s", free ? "your turn started" : "started");
+                return "";
+            }
+            demoPlayer_->stop(); demoStopping_ = true;
+        }
+        Sleep(10);
+    }
+    return "The demo is still ending, try again";
+}
+void Engine::DemoStop() { std::lock_guard<std::mutex> lk(dm_); if (demoLive_.load()) { demoPlayer_->stop(); demoStopping_ = true; } }
+void Engine::DemoMove(float x, float y, int sel) {
+    std::lock_guard<std::mutex> lk(dm_);
+    if (demoLive_.load() && demoFree_) { demoPlayer_->move(x, y, sel); demoMoved_ = GetTickCount64(); }
+}
+// Control thread, before the output goes away or changes: fade out, then let go of the player.
+void Engine::DemoEnd(int why) {
+    if (!demoLive_.load()) return;
+    DemoStop(); if (why) demoWhy_ = why;
+    for (int i = 0; i < 40 && demoLive_.load() && renderRun_ && !renderFailed_; i++) Sleep(10);
+}
+void Engine::DemoTick(ULONGLONG now) {             // now may be a little older than the times set by the dashboard threads
+    if (demoLive_.load() && demoT0_ == 0 && now > demoStarted_ + 5000) {      // the output never started
+        if (render_.joinable()) { renderRun_ = false; render_.join(); }
+        demoWhy_ = 2; demoLive_ = nullptr;
+    }
+    std::unique_lock<std::mutex> lk(dm_, std::try_to_lock);
+    if (lk.owns_lock()) {
+        if (demoLive_.load()) {
+            // "Your turn" lives only as long as the dashboard keeps reporting the position
+            if (demoFree_ && now > demoMoved_ + 5000 && !demoStopping_) { demoPlayer_->stop(); demoStopping_ = true; }
+        } else if (demoPlayer_) { Log("demo: ended after %.1f s", demoPlayer_->seconds()); demoPlayer_.reset(); }
+        lk.unlock();
+    }
+    std::unique_lock<std::mutex> ll(demoLoadM_, std::try_to_lock);
+    if (ll.owns_lock() && demoShow_ && !demoLive_.load() && now > demoUsed_ + 120000) demoShow_.reset();   // free the sounds
+}
+std::string Engine::DemoJson() {
+    std::string err; auto show = DemoShow(!demoLive_.load(), err);     // read again, so changed files are picked up
+    if (!show) return "{\"error\":" + JStr(err) + "}";
+    const demo::Score& sc = show->score; const RoomComp rc = ComputeRoom(GetSettings().room, false);
+    auto object = [&](const demo::Object& o) {
+        std::string j = "{\"id\":" + JStr(o.id) + ",\"name\":" + JStr(o.name) + ",\"look\":" + JStr(o.look) + ",\"color\":" + JStr("#" + o.color) + ",\"start\":" + JNum(o.start, 3) + ",\"len\":" + JNum(o.length, 3) +
+                        ",\"loop\":" + (o.loop ? "true" : "false") + ",\"gain\":" + JNum(o.gain, 1) + ",\"main\":" + JNum(o.main, 1) + ",\"env\":" + JStr(o.env) + ",\"keys\":[";
+        const auto keys = demo::Resolve(o.keys, rc.angle);
+        for (size_t i = 0; i < keys.size(); i++) {         // [time, jump, value, slope, value, slope, ...]
+            auto& k = keys[i]; j += (i ? ",[" : "[") + JNum(k.t, 3) + (k.jump ? ",1" : ",0");
+            for (int c = 0; c < demo::K_COUNT; c++) j += "," + JNum(k.v[c], 3) + "," + JNum(k.m[c], 4);
+            j += "]";
+        }
+        return j + "]}";
+    };
+    std::string j = "{\"length\":" + JNum(sc.length, 3) + ",\"credit\":" + JStr(sc.credit) + ",\"envStep\":" + JNum(demo::kEnvStep, 3) + ",\"objects\":[";
+    for (size_t i = 0; i < sc.objects.size(); i++) j += (i ? "," : "") + object(sc.objects[i]);
+    j += "],\"free\":[";
+    for (size_t i = 0; i < sc.free.size(); i++) j += (i ? "," : "") + object(sc.free[i]);
+    j += "],\"texts\":[";
+    for (size_t i = 0; i < sc.texts.size(); i++) { auto& t = sc.texts[i]; j += (i ? ",{" : "{") + std::string("\"from\":") + JNum(t.from, 3) + ",\"to\":" + JNum(t.to, 3) + ",\"big\":" + (t.big ? "true" : "false") + ",\"line\":" + JStr(t.line) + ",\"sub\":" + JStr(t.sub) + "}"; }
+    j += "],\"speakers\":[";
+    for (size_t i = 0; i < sc.speakers.size(); i++) { auto& t = sc.speakers[i]; j += (i ? ",{" : "{") + std::string("\"from\":") + JNum(t.from, 3) + ",\"to\":" + JNum(t.to, 3) + ",\"ch\":" + std::to_string(t.ch) + "}"; }
+    return j + "]}";
 }
 void Engine::SetTarget(const std::wstring& id) { { std::lock_guard<std::mutex> lk(sm_); s_.targetId = id; s_.targetMatch.clear(); } kick_ = true; Changed(true); }
 void Engine::SetSink(const std::wstring& id) { { std::lock_guard<std::mutex> lk(sm_); s_.sinkId = id; s_.sinkMatch.clear(); } kick_ = true; Changed(true); }
@@ -622,7 +718,9 @@ void Engine::EnsureRender(bool want) {
     { std::lock_guard<std::mutex> lk(sm_); tid = target_.id; ht = haveTarget_; }
     bool running = render_.joinable();
     if (running && (renderFailed_ || !want || !ht || tid != renderDevId_)) {
+        DemoEnd(1);
         renderRun_ = false; render_.join(); running = false;
+        demoLive_ = nullptr;               // no render thread now, so nobody else uses the player
         if (renderFailed_) { renderFailed_ = false; Log("render: restarting after failure"); }
     }
     if (!running && want && ht) {
@@ -692,7 +790,8 @@ void Engine::ControlMain() {
         FollowSinkVolume(volEnum.Get());       // before the output starts, so it never starts too loud
         bool haveWorkers; { std::lock_guard<std::mutex> lk(wm_); haveWorkers = !workers_.empty(); }
         bool testing = testCh_ >= 0 && GetTickCount64() < testUntil_;
-        if (haveWorkers || testing) lastWanted = now;
+        if (haveWorkers || testing || demoLive_.load()) lastWanted = now;
+        DemoTick(now);
         EnsureRender(now - lastWanted < 3000);
         // The meters need a capture stream on the speakers and constant FFTs: only while someone looks.
         if (viewers_ > 0) lastViewed = now;
@@ -700,9 +799,11 @@ void Engine::ControlMain() {
         Sleep(100);
     }
     // shutdown
+    DemoEnd(0);
     std::vector<std::shared_ptr<Worker>> ws; { std::lock_guard<std::mutex> lk(wm_); ws = workers_; }
     for (auto& w : ws) StopWorker(w);
     renderRun_ = false; if (render_.joinable()) render_.join();
+    { std::lock_guard<std::mutex> lk(dm_); demoLive_ = nullptr; demoPlayer_.reset(); }
     monitorRun_ = false; if (monitor_.joinable()) monitor_.join();
     vol_.Reset(); volDevId_.clear(); volEnum.Reset();
     Log("engine: stopped");
@@ -732,7 +833,7 @@ void Engine::RenderMain() {
     outCh_ = outCh;
     auto fmt = FloatFmt(outCh, kRate, mask);
     if (SUCCEEDED(hr)) hr = ac->Initialize(AUDCLNT_SHAREMODE_SHARED, AUDCLNT_STREAMFLAGS_EVENTCALLBACK | AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM | AUDCLNT_STREAMFLAGS_SRC_DEFAULT_QUALITY, 200000, 0, (WAVEFORMATEX*)&fmt, nullptr);
-    if (FAILED(hr)) { Log("render: init failed %08x", (unsigned)hr); renderFailed_ = true; Sleep(1000); return; }
+    if (FAILED(hr)) { Log("render: init failed %08x", (unsigned)hr); if (demoLive_.load()) { demoWhy_ = 2; demoLive_ = nullptr; } renderFailed_ = true; Sleep(1000); return; }
     HANDLE ev = CreateEventW(nullptr, FALSE, FALSE, nullptr);
     ac->SetEventHandle(ev);
     UINT32 bufFrames = 0; ac->GetBufferSize(&bufFrames);
@@ -740,6 +841,7 @@ void Engine::RenderMain() {
     UINT32 period = (UINT32)(defP * kRate / 10000000);
     UINT32 targetPad = std::min<UINT32>(bufFrames, period + period / 4);
     ComPtr<IAudioRenderClient> rc; ac->GetService(IID_PPV_ARGS(&rc));
+    ComPtr<IAudioClock> clock; UINT64 clockHz = 0; if (SUCCEEDED(ac->GetService(IID_PPV_ARGS(&clock)))) clock->GetFrequency(&clockHz);
     { ComPtr<IAudioSessionControl> sc; if (SUCCEEDED(ac->GetService(IID_PPV_ARGS(&sc)))) sc->SetDisplayName(L"BetterAudioForWindows (upmix)", nullptr); }
 
     Upmixer fill, full;
@@ -752,6 +854,8 @@ void Engine::RenderMain() {
     SurroundExpander expand; expand.init(kRate);
     int quietFill = kRate, quietFull = kRate;   // samples of silent input: an idle upmixer is skipped
     PinkNoise pink; double testPhase = 0;
+    std::vector<float> demoBuf(6 * kMaxBlock); demo::Player* demoSeen = nullptr; float duck = 1.f;
+    uint64_t written = targetPad, demoAt = 0;   // frames handed to the device; the one where the demo began
     double oursAcc[6] = {}; size_t oursN = 0;
     double fillSum = 0; int fillCnt = 0;
     LARGE_INTEGER qf; QueryPerformanceFrequency(&qf);
@@ -840,17 +944,28 @@ void Engine::RenderMain() {
         if (quietFull < kRate) full.process(inFull.data(), outB.data(), (int)n); else std::fill(outB.begin(), outB.begin() + 6 * n, 0.f);
         int tch = testCh_.load(); ULONGLONG nowT = GetTickCount64(); bool testOn = tch >= 0 && nowT < testUntil_.load();
         const float volTgt = sinkGain_;
+        demo::Player* dp = demoLive_.load(std::memory_order_acquire);
+        if (dp) {
+            if (dp != demoSeen) { demoSeen = dp; demoAt = written; }
+            dp->render(demoBuf.data(), (int)n);
+        }
         for (UINT32 i = 0; i < n; i++) {
             // last step, after compressor and limiter, so the slider works the same with every preset;
             // Fill apps already play through the speakers' own volume
             vol += (volTgt - vol) * 0.001f;
             if (fabsf(volTgt - vol) < 1e-6f) vol = volTgt;
             for (int c = 0; c < 6; c++) mix[6 * i + c] = outA[6 * i + c] + (outB[6 * i + c] + pass[6 * i + c] * roomGain[c]) * vol;
+            if (dp || duck < 1.f) {     // the demo: our other sound fades out for it (0.5 s) and comes back afterwards (1 s)
+                duck = std::max(0.f, std::min(1.f, duck + (dp ? -2.f / kRate : 1.f / kRate)));
+                const float d = duck * duck * (3.f - 2.f * duck);
+                for (int c = 0; c < 6; c++) mix[6 * i + c] = mix[6 * i + c] * d + (dp ? demoBuf[6 * i + c] * vol : 0.f);
+            }
             if (testOn) {
                 double env = std::min(1.0, std::min(testPhase / 2400.0, (double)(testUntil_.load() - nowT) / 50.0));
                 // about -20 dBFS (LFE a little hotter, it is band-limited by the sub), level-matched
-                // for the speaker's distance so the test sounds equally loud at the seat
-                float v = (tch == 3 ? 0.25f : 0.1f) * pink.next() * (float)env * roomGain[tch];
+                // for the speaker's distance so the test sounds equally loud at the seat, and at the
+                // Windows volume where Full mode follows it, so it is never louder than the music
+                float v = (tch == 3 ? 0.25f : 0.1f) * pink.next() * (float)env * roomGain[tch] * vol;
                 mix[6 * i + tch] += v; testPhase += 1;
             }
             for (int c = 0; c < 6; c++) { float v = std::max(-1.f, std::min(1.f, mix[6 * i + c])); mix[6 * i + c] = v; oursAcc[c] += (double)v * v; }
@@ -871,6 +986,16 @@ void Engine::RenderMain() {
         if (outCh == 8) expand.process(mix.data(), (float*)p, (int)n);
         else memcpy(p, mix.data(), sizeof(float) * 6 * n);
         rc->ReleaseBuffer(n, 0);
+        written += n;
+        if (dp) {
+            // When does demo time 0 leave the speakers? From the device's own play position, so the
+            // visuals match what is heard and not what is still queued.
+            UINT64 cp = 0, cq = 0; const bool haveClock = clockHz && clock->GetPosition(&cp, &cq) == S_OK && cp;
+            const double heard = haveClock ? (double)cp * kRate / clockHz : (double)(written - n) - pad, at = haveClock ? cq * 1e-7 : ClockSeconds();
+            demoT0_ = at + ((double)demoAt + dp->delay() - heard) / kRate;
+            demoLatMs_ = (float)(((double)written - heard + dp->delay()) * 1000.0 / kRate);
+            if (dp->finished()) { demoSeen = nullptr; demoLive_.store(nullptr, std::memory_order_release); }
+        }
 
         LARGE_INTEGER t1; QueryPerformanceCounter(&t1);
         double used = (double)(t1.QuadPart - t0.QuadPart) / qf.QuadPart, avail = (double)n / kRate;
@@ -1112,7 +1237,11 @@ std::string Engine::MetersJson() {
     for (int c = 0; c < 6; c++) { if (c) j += ","; j += JNum(oursFresh ? oursDb_[c] : -120.f, 1); }
     j += "],\"sp\":[";
     for (size_t i = 0; i < spec_.size(); i++) { if (i) j += ","; j += std::to_string((int)lrintf(std::max(-120.f, spec_[i]))); }
-    j += "],\"ch\":" + std::to_string(monChannels_) + ",\"rate\":" + std::to_string(monRate_) +
+    // demo: st 0 = idle, 1 = starting, 2 = playing, 3 = fading out; t = what is heard now
+    const int run = demoRun_; const bool live = demoLive_.load() != nullptr; const double t0 = demoT0_;
+    j += "],\"demo\":{\"run\":" + std::to_string(run) + ",\"st\":" + std::to_string(!live ? 0 : demoStopping_ ? 3 : t0 > 0 ? 2 : 1) + ",\"why\":" + std::to_string(demoWhy_.load());
+    if (live) j += std::string(",\"free\":") + (demoFree_ ? "true" : "false") + ",\"t\":" + JNum(t0 > 0 ? ClockSeconds() - t0 : -1.0, 4) + ",\"len\":" + JNum(demoLenS_.load(), 2) + ",\"lat\":" + JNum(demoLatMs_.load(), 1) + ",\"vol\":" + JNum(ToDb(sinkGain_), 1);
+    j += "},\"ch\":" + std::to_string(monChannels_) + ",\"rate\":" + std::to_string(monRate_) +
          ",\"cpu\":" + JNum(cpu_.load(), 1) + ",\"lim\":" + JNum(limDb_.load(), 1) + ",\"latFill\":" + JNum(latFill_.load(), 0) + ",\"latFull\":" + JNum(latFull_.load(), 0) + "}";
     return j;
 }

@@ -13,6 +13,7 @@ BetterAudioForWindows is that missing piece. It turns the stereo of any app into
 - **managed, phase-aligned bass** for the subwoofer, never played twice
 - **speaker-distance compensation** for your room, set by dragging speakers on a floor plan
 - **presets** modelled on Dolby Pro Logic II and Sony's cinema modes, from Cinema to Bass Boost
+- a **surround demo**, mixed live for your speakers, that shows what they can do in 40 seconds
 
 So **YouTube plays in 5.1** on your PC, and so do Crunchyroll, Netflix in the browser and Spotify, with no extension and no special videos (see [YouTube in 5.1](#youtube-in-51)). It switches on per app, automatically or with a hotkey, and its dashboard shows live what every speaker is playing.
 
@@ -20,7 +21,7 @@ The goal is the best sound a multichannel speaker setup can give on Windows, on 
 
 It runs entirely in user mode. **No drivers, services or audio effects are installed, and no device setting is changed.** Your Realtek and Windows drivers are untouched; quit the app and everything is exactly as it was.
 
-> Version 0.2.0-beta, previously called SurroundSwitch (see [Upgrading from SurroundSwitch](#upgrading-from-surroundswitch-01x)). So far it has been tested only on silent virtual outputs (see [Test status](#test-status)). The first time you use it on your real speakers, start with the volume low.
+> Beta version, previously called SurroundSwitch (see [Upgrading from SurroundSwitch](#upgrading-from-surroundswitch-01x)). Most testing so far was done on silent virtual outputs (see [Test status](#test-status)). The first time you use it on your real speakers, start with the volume low.
 
 ---
 
@@ -31,6 +32,17 @@ It runs entirely in user mode. **No drivers, services or audio effects are insta
 3. Press **Ctrl + Alt + U** at any time to turn upmixing off and on again.
 
 Closing the dashboard window does not stop BetterAudioForWindows. To quit, right-click the tray icon and choose **Exit**.
+
+## Surround demo
+
+Press **Demo** at the top of the dashboard for 40 seconds of surround sound. It is not a recording: about 50 separate sounds are placed and moved around your speakers live, using the positions from your [Room page](#room-compensation), while the picture shows where each sound is and how loud every speaker really plays.
+
+- **It introduces every speaker by name**, so you also hear whether one is wired to the wrong place.
+- **Your turn** hands you a harp, voices or drums to drag around the room.
+- **Start with the volume low.** The opening is quiet, the finale is loud. **Esc** or **Stop** fades it out at any time.
+- It works in every mode, also with upmixing **Off**. Sound that BetterAudioForWindows adds to other apps fades out while it plays; pause the apps themselves first.
+
+The sounds and the script (`score.txt`) are in the `demo` folder next to the exe. The music is *New Sunrise* by nene, released into the public domain (CC0); see [Sources](#sources).
 
 ## YouTube in 5.1
 
@@ -64,7 +76,7 @@ Windows has no supported way for one app to silence another app's sound without 
 | Timing | Added channels arrive **about 50–70 ms** after the fronts. That is fine for ambience and deep bass, but a late copy of a voice sounds like an echo, so Fill never adds one. | All six channels are in step. Picture-to-sound delay grows by **about 65–80 ms**, inside the usual lip-sync tolerance when sound is late. |
 | Setup | None. | Windows **Settings > System > Sound > Volume mixer**: set the app's output to *Speakers (Steam Streaming Speakers)*. The **Apps** page has a button for this. |
 
-**Volume in Full mode:** if the silent output is your Windows default, the volume keys and the taskbar slider control Full mode sound (mute too). If you routed only single apps to it, use the volume of your 5.1 speakers. The app's own volume always works.
+**Volume in Full mode:** if the silent output is your Windows default, the volume keys, the taskbar slider and the dashboard's volume control all set Full mode sound (mute too). If you routed only single apps to it, use the volume of your 5.1 speakers. The app's own volume always works.
 
 **Important for Full mode:** an app routed to the silent output is silent while BetterAudioForWindows is closed. To undo the routing, set the app back to **Default** in the volume mixer.
 
@@ -89,15 +101,17 @@ A note on the sources: Pro Logic II's modes and controls, Sony DCS, the THX 80 H
 
 The tray icon opens the dashboard in a separate Edge app window. It also opens from the URL in `dist\data\dashboard-url.txt` while the app is running.
 
+The strip at the top shows on every page: what is playing and in which mode, a preset picker, the Windows volume with mute, the output peak and the sound delay.
+
 | Page | Shortcut | What it shows |
 |---|---|---|
-| **Live** | Ctrl+1 | Speaker map lit by live level, each speaker drawn in its real direction from your seat (click a speaker for a 2-second test sound), six channel meters with peak hold, spectrum per channel, 30-second level history. The inner ring and white bar show what BetterAudioForWindows itself adds. |
-| **Sound** | Ctrl+2 | Presets and all parameters, grouped as Centre, Surround, Subwoofer and Output. |
+| **Live** | Ctrl+1 | Speaker map lit by live level, each speaker drawn in its real direction from your seat (click a speaker for a 2-second test sound, or **Test all speakers** to check the wiring one by one), six channel meters with peak hold, spectrum per channel, 30-second level history. The inner ring and thin bar show what BetterAudioForWindows itself adds. |
+| **Sound** | Ctrl+2 | Presets and all parameters, grouped as Centre, Surround, Subwoofer and Output; the rarely needed ones are under **More settings**. Settings that need Full mode are dimmed while the playing app uses Fill mode. |
 | **Room** | Ctrl+3 | Floor plan of your room: drag the speakers and your seat (arrow keys move 5 cm, Shift+arrow 25 cm). BetterAudioForWindows compensates each speaker's delay and level for its distance, and suggests better angles. See [Room compensation](#room-compensation). |
 | **Apps** | Ctrl+4 | Every app playing sound: route, content (stereo/multichannel), status, level and per-app rule. Ctrl+F filters the list. |
 | **Setup** | Ctrl+5 | Output choice, Start with Windows, engine health (delay, underruns, limiter) and the safety summary. |
 
-Ctrl+Tab cycles the pages. The UI follows the Windows light/dark setting and accent colour, using the [Argus design principles](https://argustask.com/en/docs/design/).
+Ctrl+Tab cycles the pages, and the dashboard reopens on the page you used last. It adapts to narrow windows. The UI follows the Windows light/dark setting and accent colour, using the [Argus design principles](https://argustask.com/en/docs/design/).
 
 ## Room compensation
 
@@ -141,7 +155,7 @@ BetterAudioForWindows is the new name of SurroundSwitch. To upgrade:
 ## Safety and footprint
 
 - It uses only documented Windows audio APIs: per-app *process loopback* capture (read-only), one ordinary shared-mode output stream, and endpoint loopback for the meters.
-- It never changes the default device, speaker configuration, sample rate, enhancements, effects chain (APOs) or driver settings.
+- It never changes the default device, speaker configuration, sample rate, enhancements, effects chain (APOs) or driver settings. It sets the Windows volume only when you move the volume control in the dashboard.
 - A safety limiter sits on every output: 0.5 dB below full scale for the five main channels and separately for the subwoofer. It looks 3 ms ahead (1.3 ms in Fill mode), so loud bass is turned down smoothly instead of being distorted.
 - The dashboard server listens on 127.0.0.1 only. It needs a random per-run token and refuses requests from other hosts or websites.
 - Files are written only next to the exe, in `dist\data\`: `settings.ini`, `log.txt` (rotated at 512 KB), `dashboard-url.txt` and `dashboard-profile\` (the dashboard window's own Edge profile).
@@ -164,11 +178,12 @@ Checked so far:
   - Bass Boost smooth through the crossover (within 0.2 dB of the intended shelf)
   - clock drift: five simulated minutes at ±300 ppm without running empty or full, and transparent to a 1 kHz tone
   - 7.1: fronts, centre and subwoofer untouched, surround power unchanged across four speakers
+  - surround demo: constant power at every angle in 43 room layouts, each introduced speaker the loudest, peaks below −3 dBFS, no clicks on jumps or stop, no memory requests while playing, every sound file decoded bit for bit, damaged files refused
 - **End-to-end on silent Steam virtual devices** (no sound on the real speakers): capture → upmix → output on both routes; 48,000 frames/s in and out; no underruns or resyncs once running. The output queue adapts in the first second, with at most 4 brief dropouts. DSP load is about 3 % of real time. An app and its child process playing together are captured once, not twice. A 7.1 stream opens and plays on a virtual device. In Full mode the Windows volume and mute of the silent output are followed to within 0.1 dB.
 - **Dashboard**: own presets saved, updated, deleted and kept over a restart; clear messages when the app is closed or restarted; all five pages, live meters and spectrum, preset changes and saved settings. Room page: dragging and keyboard nudging of speakers and seat, room size, compensation on/off, reset, the layout saved and reloaded after a restart, and out-of-range values clamped by the engine. The new subwoofer controls reach the engine and are clamped, and a 0.1.x settings file gets its bass settings reset exactly once. The API refuses a wrong token, a foreign `Host` header and cross-site POSTs.
 
 Not yet verified:
-- How it sounds on real 5.1 speakers. Version 0.2.0 ran on a Realtek 5.1 output with Edge without dropouts, but there has been no listening test yet.
+- How the upmix sounds on different real 5.1 systems. It ran on a Realtek 5.1 output with Edge, and the surround demo played there in full, both without dropouts, but there has been no systematic listening test yet.
 - 7.1 on real hardware.
 - Real 5.1 content in Full mode through a silent output that has 5.1 channels itself. All six channels should pass through. *Steam Streaming Speakers* set to stereo folds such content to stereo first.
 - Hours-long Full mode sessions with a real sound card (clock drift was tested in simulation).
@@ -208,7 +223,7 @@ BetterAudioForWindows.exe [--no-dashboard] [--target <name part>] [--sink <name 
 Needs Visual Studio 2019 or newer with **Desktop development with C++** and Windows SDK 10.0.20348+. `tools\vsenv.cmd` finds the compiler through vswhere.
 
 ```
-.\build.cmd         rem dist\BetterAudioForWindows.exe + dist\ui
+.\build.cmd         rem dist\BetterAudioForWindows.exe + dist\ui + dist\demo
 .\package.cmd       rem build\release\BetterAudioForWindows-<version>-portable.zip from dist
 .\build_test.cmd    rem offline DSP checks
 .\build_spike.cmd   rem build\spike.exe and build\tone.exe diagnostics tools
@@ -230,13 +245,16 @@ Use the silent Steam devices with it to avoid sound on the speakers.
 | Path | Contents |
 |---|---|
 | `src/dsp.h` | Header-only DSP: STFT upmixer, crossover/LFE, EQ, reflections, room compensation (`RoomLayout`, `ComputeRoom`), compressor, look-ahead limiters, drift resampler, 7.1 expander, presets and parameter table. |
+| `src/demo.h` | Header-only surround demo: score and sound file readers (FLAC, WAV), panner, reverb, player. |
 | `src/engine.*` | Device and session scanning, per-app capture threads, render and monitor threads, JSON state. |
 | `src/server.*` | Localhost HTTP + Server-Sent Events server for the dashboard. |
 | `src/main.cpp` | Tray icon, menu, hotkey, settings file, autostart, dashboard window. |
 | `src/util.h` | Strings, JSON helpers, paths, log. |
 | `ui/` | Dashboard (plain HTML/CSS/JS, no external resources). |
+| `demo/` | Surround demo: `score.txt` (which sound is where, and when), its sounds and `MUSIC.txt` (source and licence). |
 | `tests/` | `dsp_test.cpp` (offline checks), `spike.cpp` and `tone.cpp` (diagnostics). |
 | `tools/vsenv.cmd` | Locates the MSVC environment. |
+| `tools/make_demo_audio.*` | Cuts the demo sounds from the instrument tracks of the recording (needs ffmpeg). Only for changing the music. |
 | `src/app.rc` | Exe icon and version information. |
 | `assets/` | Logo (`logo.png`), square logo mark and `app.ico` (made from the logo). |
 
@@ -270,6 +288,7 @@ Time-domain stages then add:
 - Harman bass shelf: [Crutchfield visits Harman](https://www.crutchfield.com/S-DxrAFq0HpTW/learn/crutchfield-visits-harman.html)
 - Upmix method: C. Avendano & J.-M. Jot, "A frequency-domain approach to multichannel upmix", JAES 2004.
 - Windows process loopback: [AUDIOCLIENT_PROCESS_LOOPBACK_PARAMS](https://learn.microsoft.com/en-us/windows/win32/api/audioclientactivationparams/ns-audioclientactivationparams-audioclient_process_loopback_params)
+- Surround demo music: [New Sunrise by nene](https://opengameart.org/content/new-sunrise), CC0 1.0. The chimes, held notes, whooshes and subwoofer line were made for the demo.
 - UI: [Argus design principles](https://argustask.com/en/docs/design/)
 
 Dolby, Pro Logic, Sony, Digital Cinema Sound, THX, Harman, KEF, PlayStation and Xbox are trademarks of their owners. BetterAudioForWindows is not affiliated with any of them.

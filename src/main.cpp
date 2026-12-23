@@ -4,7 +4,7 @@
 #include <shellapi.h>
 #include <commctrl.h>
 
-static const wchar_t* kVersion = L"0.3.0-beta";
+static const wchar_t* kVersion = L"0.4.0-beta";
 static const wchar_t* kAppName = L"BetterAudioForWindows";
 static const wchar_t* kWndClass = L"BetterAudioForWindowsTrayWnd";
 static const wchar_t* kDevWndClass = L"BetterAudioForWindowsDevWnd";
@@ -376,6 +376,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, LPWSTR, int) {
 
     if (!g_dev) MigrateAutostart();
     g_engine.onSettingsChanged = [] { g_dirty = true; };
+    g_engine.SetDemoDir(ExeDir() + L"\\demo");
     g_engine.Start(s);
 
     g_server.appJson = AppJson;
